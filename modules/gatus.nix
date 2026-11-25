@@ -563,6 +563,30 @@
                 failure-threshold: 1
                 description: "NAS meldet sich nicht (Push alle 30 s)"
 
+          # Home Assistant auf dem NAS und der Velux-Rollladen-Hub (ESPHome),
+          # gepusht alle 60 s von nix-config/homelab/modules/features/
+          # nas-home-assistant.nix — success=false mit Grund, wenn die lokale
+          # Pruefung scheitert. Schwelle 3: ein HA-Neustart beim Deploy (~1 min)
+          # soll nicht klingeln. Ein toter NAS faellt schon bei home_nas auf.
+          - name: home-assistant
+            group: home
+            token: ''${GATUS_TOKEN_NAS}
+            heartbeat:
+              interval: 5m
+            alerts:
+              - type: ntfy
+                failure-threshold: 3
+                description: "Home Assistant auf dem NAS antwortet nicht"
+          - name: velux-rollos
+            group: home
+            token: ''${GATUS_TOKEN_NAS}
+            heartbeat:
+              interval: 5m
+            alerts:
+              - type: ntfy
+                failure-threshold: 3
+                description: "Velux-Rollladen-Hub (ESPHome) nicht erreichbar"
+
           # Die beiden restic-Ziele des Macs, gepusht vom Wrapper in
           # nix-config/base/modules/restic.nix — success=true nur bei rc=0.
           # Lauf ist täglich um 03:00.

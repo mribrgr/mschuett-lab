@@ -185,6 +185,11 @@
           "gatus-users"
           # Eigene Webs im agentlab (oauth2-proxy + Hermes-Dashboard, siehe mbergerWebHosts).
           "web-mberger-users"
+          # Home Assistant auf dem NAS (nix-config homelab/modules/features/
+          # nas-home-assistant.nix). admins = HA-Adminrechte; der HA-Besitzer
+          # ist mberger und wird beim ersten Login verknuepft.
+          "homeassistant-users"
+          "homeassistant-admins"
         ];
         mschuett = [
           "openwebui-users"
@@ -200,6 +205,8 @@
         "openwebui-limited"
         "gatus-users"
         "web-mberger-users"
+        "homeassistant-users"
+        "homeassistant-admins"
       ];
 
       membersOf = group: lib.attrNames (lib.filterAttrs (_: groups: lib.elem group groups) personGroups);
@@ -260,6 +267,24 @@
         };
         # Hermes-Dashboard (hinter oauth2-proxy): eigener OIDC-Login, damit das Dashboard nicht nur
         # am Proxy hängt. Öffentlicher PKCE-Client — Hermes' self_hosted-Provider braucht kein Secret.
+        # Home Assistant auf dem NAS, erreichbar NUR im netbird-Mesh
+        # (ha.mauritiusberger.de -> 10.10.10.83). Oeffentlicher Client mit PKCE,
+        # kein Secret — so empfiehlt es hass-oidc-auth fuer Kanidm, und es gibt
+        # nichts, was zwischen netcup und NAS synchron gehalten werden muesste.
+        systems.oauth2.homeassistant = {
+          displayName = "Home Assistant";
+          public = true;
+          originUrl = "https://ha.mauritiusberger.de/auth/oidc/callback";
+          originLanding = "https://ha.mauritiusberger.de/auth/oidc/welcome";
+          preferShortUsername = true;
+          scopeMaps.homeassistant-users = [
+            "openid"
+            "profile"
+            "email"
+            "groups"
+          ];
+        };
+
         systems.oauth2.hermes-mberger = {
           displayName = "Hermes (mberger)";
           public = true;

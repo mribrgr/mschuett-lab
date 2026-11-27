@@ -233,6 +233,23 @@ spec:
         namespaces:
           from: All
 
+    # ── tidy.mauritiusberger.de (Tidy, Namespace `tidy`) ─────────────────────
+    # Dateien im Tinder-Stil durchsehen (Max + Mauritius), davor oauth2-proxy mit
+    # Kanidm. HTTPRoute + Deployment aus dem Flake (modules/tidy.nix) — erst
+    # dieser Listener (Push → ArgoCD), dann ist die Route öffentlich erreichbar.
+    # DNS: Wildcard *.mauritiusberger.de → 152.53.15.24.
+    - name: https-tidy
+      protocol: HTTPS
+      port: 443
+      hostname: tidy.mauritiusberger.de
+      tls:
+        mode: Terminate
+        certificateRefs:
+          - name: tidy-mauritiusberger-de-tls
+      allowedRoutes:
+        namespaces:
+          from: All
+
     # ── Kurz-Adressen für Lukas' Dienste (2026-10-19) ─────────────────────────
     # jellyfin./seerr./netbird.mauritiusberger.de leiten nur weiter — die Dienste
     # selbst laufen bei Lukas (mercury, 5.45.99.133). Die Redirect-Routen liegen

@@ -86,6 +86,14 @@
             "--disable=traefik"
             "--disable=servicelb"
 
+            # Stillgelegte Manifeste (2026-11-30). services.k3s.manifests räumt beim Entfernen
+            # nichts ab: der tmpfiles-Symlink bleibt, k3s wendet ihn weiter an. --disable lässt
+            # k3s die Objekte aus der Datei löschen und die Datei selbst entfernen
+            # (docs.k3s.io/installation/packaged-components). Danach wirkungslos.
+            "--disable=alibaba-rot"
+            "--disable=alibaba-blau"
+            "--disable=facharbeit-lisa"
+
             # Der Cluster wird über den netcup-FQDN erreicht; ohne SAN schlägt
             # jeder externe kubectl-Zugriff mit Zertifikatsfehler fehl.
             "--tls-san=${nc.fqdn}"

@@ -103,17 +103,6 @@ spec:
       allowedRoutes:
         namespaces:
           from: All
-    - name: https-n8n
-      protocol: HTTPS
-      port: 443
-      hostname: n8n.mauritiusberger.de
-      tls:
-        mode: Terminate
-        certificateRefs:
-          - name: n8n-mauritiusberger-de-tls
-      allowedRoutes:
-        namespaces:
-          from: All
     - name: https-paperless
       protocol: HTTPS
       port: 443
@@ -122,51 +111,6 @@ spec:
         mode: Terminate
         certificateRefs:
           - name: paperless-mauritiusberger-de-tls
-      allowedRoutes:
-        namespaces:
-          from: All
-
-    # ── alibaba-rot./alibaba-blau.mauritiusberger.de (Ali-Baba-Landingpages) ────
-    # Je eigenes Secret wie alle übrigen Hosts — Renewals und LE-Rate-Limits bleiben
-    # pro Host getrennt. Die HTTPRoutes + Deployments kommen aus dem Flake
-    # (modules/alibaba.nix); wie bei status./chat sind das zwei Quellen, zwei
-    # Zeitpunkte — hier relevant nur als Merksatz: erst Listener, dann Route.
-    # DNS braucht es keins: Wildcard *.mauritiusberger.de → 152.53.15.24.
-    - name: https-alibaba-rot
-      protocol: HTTPS
-      port: 443
-      hostname: alibaba-rot.mauritiusberger.de
-      tls:
-        mode: Terminate
-        certificateRefs:
-          - name: alibaba-rot-mauritiusberger-de-tls
-      allowedRoutes:
-        namespaces:
-          from: All
-    - name: https-alibaba-blau
-      protocol: HTTPS
-      port: 443
-      hostname: alibaba-blau.mauritiusberger.de
-      tls:
-        mode: Terminate
-        certificateRefs:
-          - name: alibaba-blau-mauritiusberger-de-tls
-      allowedRoutes:
-        namespaces:
-          from: All
-
-    # ── facharbeit.lisa.mauritiusberger.de (private Lernseite, Basic-Auth) ────
-    # Route + Deployment aus dem Flake (modules/facharbeit-lisa.nix). Der Inhalt
-    # liegt bewusst NICHT in diesem öffentlichen Repo (gitignored). DNS: Wildcard
-    # *.mauritiusberger.de deckt auch facharbeit.lisa. ab (geprüft 2026-11-06).
-    - name: https-facharbeit-lisa
-      protocol: HTTPS
-      port: 443
-      hostname: facharbeit.lisa.mauritiusberger.de
-      tls:
-        mode: Terminate
-        certificateRefs:
-          - name: facharbeit-lisa-mauritiusberger-de-tls
       allowedRoutes:
         namespaces:
           from: All

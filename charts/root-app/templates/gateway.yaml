@@ -103,18 +103,6 @@ spec:
       allowedRoutes:
         namespaces:
           from: All
-    - name: https-paperless
-      protocol: HTTPS
-      port: 443
-      hostname: paperless.mauritiusberger.de
-      tls:
-        mode: Terminate
-        certificateRefs:
-          - name: paperless-mauritiusberger-de-tls
-      allowedRoutes:
-        namespaces:
-          from: All
-
     # ── chat./idm.mauritiusberger.de (OpenWebUI + Kanidm, Namespace `chat`) ────
     # Je eigenes Secret wie bei den übrigen Hosts: dadurch sind Renewals und
     # LE-Rate-Limits pro Host getrennt. Die Certificates legt der

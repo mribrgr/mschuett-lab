@@ -190,6 +190,8 @@
           # ist mberger und wird beim ersten Login verknuepft.
           "homeassistant-users"
           "homeassistant-admins"
+          # BrickLink-Dashboard (bricklink-data, nur im netbird-Mesh über den NAS).
+          "bricklink-users"
         ];
         mschuett = [
           "openwebui-users"
@@ -207,6 +209,7 @@
         "web-mberger-users"
         "homeassistant-users"
         "homeassistant-admins"
+        "bricklink-users"
       ];
 
       membersOf = group: lib.attrNames (lib.filterAttrs (_: groups: lib.elem group groups) personGroups);
@@ -265,6 +268,22 @@
             "email"
           ];
         };
+        # BrickLink-Dashboard (modules/bricklink-data/cluster.nix): oauth2-proxy auf dem NAS, nur im
+        # netbird-Mesh erreichbar. Vertraulicher Client; Secret aus agenix (bricklink-oidc-secret.age,
+        # gleicher Klartext in homelab/secrets/), von systemd `bricklink-data-secrets` nach `chat`.
+        systems.oauth2.bricklink = {
+          displayName = "BrickLink-Daten";
+          originUrl = "https://bricklink.mauritiusberger.de/oauth2/callback";
+          originLanding = "https://bricklink.mauritiusberger.de/";
+          preferShortUsername = true;
+          basicSecretFile = "/secrets-bricklink/oidc-client-secret";
+          scopeMaps.bricklink-users = [
+            "openid"
+            "profile"
+            "email"
+          ];
+        };
+
         # Hermes-Dashboard (hinter oauth2-proxy): eigener OIDC-Login, damit das Dashboard nicht nur
         # am Proxy hängt. Öffentlicher PKCE-Client — Hermes' self_hosted-Provider braucht kein Secret.
         # Home Assistant auf dem NAS, erreichbar NUR im netbird-Mesh
@@ -522,6 +541,20 @@
                       };
                     }
                     {
+                      # Gerendert von modules/bricklink-data/cluster.nix; optional, bis der Dienst läuft.
+                      name = "bricklink-oidc-secret";
+                      secret = {
+                        secretName = "bricklink-oidc";
+                        optional = true;
+                        items = [
+                          {
+                            key = "oidc-client-secret";
+                            path = "oidc-client-secret";
+                          }
+                        ];
+                      };
+                    }
+                    {
                       # Client-Secret des gatus-OAuth2-Clients. Eigenes Secret,
                       # eigener Mount — gerendert von modules/gatus.nix.
                       name = "gatus-oidc-secret";
@@ -721,6 +754,11 @@
                         {
                           name = "web-mberger-oidc-secret";
                           mountPath = "/secrets-web-mberger";
+                          readOnly = true;
+                        }
+                        {
+                          name = "bricklink-oidc-secret";
+                          mountPath = "/secrets-bricklink";
                           readOnly = true;
                         }
                         {

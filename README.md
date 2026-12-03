@@ -115,6 +115,45 @@ ein Bearer-Token. Zwei Credentials sind Handarbeit (API-Token pro IP,
 Web-Token mit 30 Tagen Laufzeit) — Recherche, Design und Runbook:
 `docs/bricklink-mcp.md`.
 
+## BrickLink-Daten (Namespace `bricklink`)
+
+Tägliche Snapshots von BrickLink als Parquet auf einem PVC: kompletter Katalog, Inventar und
+Bestellungen beider Shops (alle 30 Min abgeglichen), Preis-Guide aller ~286k Item-Farben täglich
+(eigener Affiliate-Key, Batch-API), Farbsuche über alle Kombinationen (monatlich) und ein
+Verkaufs-Ledger aus `price_detail` (Store API, Einzelverkäufe mit ms-Zeitstempel, ein Durchlauf
+je ~4 Wochen) und Set-Inhalte (Store API, einmal je Set). Daraus fünf Werkzeuge per DuckDB
+(`/w/<name>`, Daten unter `/api/tools/<name>`): Lager & Preise, Nachkaufen, Cross-Selling,
+Partout, Händler, Umsatz; dazu Shopseite (`/w/shop?u=`) und Teilseite (`/w/teil?type=&no=&color=`),
+verlinkt aus jeder Shop- bzw. Teile-Zelle. Jede Liste bringt Filter und Facetten selbst mit (`tools._col`/`run`).
+Cross-Selling: Beziehungsgraph (Co-Purchase) aus dem Ledger, täglich im Job `relations` (`relations/edges`,
+`relations/candidates`): Kanten mit Lift/NPMI, Personalized PageRank vom eigenen Lager, „Warenkorb +“ =
+erschlossene Abdeckung von Bestellungen; Export der gefilterten Liste als BrickLink Wanted List (XML).
+Dashboard: https://bricklink.mauritiusberger.de (nur im netbird-Mesh, Kanidm). Für Datenstände von
+BrickLink-Shopseiten gibt es `POST /api/shops/snapshot` (Lake `shops/snapshots`); die Erfassung im Browser
+ist noch nicht ausgerollt (erst wenn deklarativ + OSS), der Server holt Shopseiten nie selbst.
+Händler-Sync: alle 15 min die Stückzahl jedes Shops aller Länder (BrickLink-Shopverzeichnis,
+≤ 100 MB/Tag, mit dem Support abgesprochen) — abgerufen vom NAS (Heim-IP, nicht die
+Store-API-IP von netcup) über den bricklink-tunnel; Takt, Budget und Auswertung in bricklink-data.
+`modules/bricklink-data/` + `pkgs/bricklink-data/`; Shops, Budgets, Schalter: `modules/_bricklink.nix`.
+
+Einziger Dienst, der mit BrickLink spricht: bricklink-mcp liest Katalog, Markt und Shops über
+`/api/{catalog,market,shop,sales}/…` und holt sich vor jedem eigenen Store-API-Call (Schreiben,
+Bestelldetail, Nachrichten) eine Freigabe über `POST /api/quota/acquire`. Ein Zähler je Konto und
+BrickLink-Tag (06:00 UTC), Deckel 4.900 (5.000 minus Notbudget des MCP), 300 davon hält der
+Hintergrund für den MCP frei. Schalter `centralQuota` stellt beide Dienste gemeinsam um.
+
+```bash
+# Werkzeug als JSON (wie /api/tools/<name>)
+ssh netcup k3s kubectl -n bricklink exec deploy/bricklink-data -- bricklink-data tool lager view=runter limit=5
+# Job von Hand, Zustand
+ssh netcup k3s kubectl -n bricklink exec deploy/bricklink-data -- bricklink-data run daily
+ssh netcup k3s kubectl -n bricklink exec deploy/bricklink-data -- bricklink-data status
+```
+
+Überwachung: Gatus-Heartbeat `cluster/bricklink-data` (rot, wenn ein Tageslauf älter als 26 h ist
+oder der 30-Min-Shop-Abgleich scheitert — meist das abgelaufene 30-Tage-Web-Token, Erneuerung wie
+in `docs/bricklink-mcp.md`). Kontingent je Shop und Klasse: `GET /api/quota`.
+
 ## chat.mauritiusberger.de — OpenWebUI + Kanidm-SSO (Namespace `chat`)
 
 Deklarativ in `modules/{chat-namespace,kanidm,openwebui}.nix`, ausgeliefert als

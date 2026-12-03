@@ -1,0 +1,22 @@
+[build-system]
+requires = ["setuptools>=68"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "bricklink-data"
+version = "0.1.0"
+description = "Tägliche BrickLink-Snapshots (Katalog, Preis-Guide, eigene Shops) als Parquet + Auswertungen"
+requires-python = ">=3.12"
+dependencies = [
+  "bricklink-mcp",
+  "duckdb",
+  "requests",
+  "requests-oauthlib",
+  "zstandard",
+]
+
+[project.scripts]
+bricklink-data = "bricklink_data.cli:main"
+
+[tool.setuptools.packages.find]
+include = ["bricklink_data*"]

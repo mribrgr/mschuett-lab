@@ -78,6 +78,8 @@
         # die netcup-IP und den 30-Tage-Web-Token für den Katalog-Export.
         # Details im Modulkopf und in docs/bricklink-mcp.md.
         self.outputs.modules.nixos.bricklink-mcp
+        # Tägliche BrickLink-Snapshots; teilt sich Keys und Kontingent mit bricklink-mcp.
+        self.outputs.modules.nixos.bricklink-data
         # Mail-Postfächer (aktuell Max' AOL) als MCP über IMAP + App-Passwort. Gleiches
         # Muster: kein Ingress, CNP nur für open-webui, Bearer-Token. docs/mail-mcp.md.
         self.outputs.modules.nixos.mail-mcp

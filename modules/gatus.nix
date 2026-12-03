@@ -630,6 +630,20 @@
               - type: ntfy
                 description: "chat-e2e rot oder ausgeblieben"
 
+          # Stündlich von modules/bricklink-data/cluster.nix: success=true nur, wenn
+          # Katalog, Shops und Preis-Guide je einen erfolgreichen Lauf jünger als
+          # 26 h haben. Zustand, kein wackliger Request → Schwelle 1.
+          - name: bricklink-data
+            group: cluster
+            token: ''${GATUS_TOKEN_CLUSTER}
+            heartbeat:
+              interval: 3h
+            alerts:
+              - type: ntfy
+                failure-threshold: 1
+                success-threshold: 1
+                description: "bricklink-data: Tageslauf überfällig (Web-Token abgelaufen? API-Budget?) oder Pusher still"
+
           # ── velero (Schedules im Chart: not-just-a-developer.com,
           # deploy/chart/values.yaml) ──────────────────────────────────────
           #   daily-backup 02:00 → Azure Blob, nas-mirror 03:00 → backup-store.

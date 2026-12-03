@@ -1122,8 +1122,7 @@ g.setTransform(d,0,0,d,0,0);g.clearRect(0,0,Wd,H);const X=v=>cx+v.x*s,Y=v=>cy+v.
 g.save();g.strokeStyle=C.hair;g.lineWidth=1;for(const R of [R1,R2]){const r=R*s;g.beginPath();g.arc(cx,cy,r,0,7);g.stroke();
 for(let a=0;a<360;a+=5){const L=a%30===0?8:3,t=a*Math.PI/180;g.beginPath();g.moveTo(cx+Math.cos(t)*(r-L),cy+Math.sin(t)*(r-L));g.lineTo(cx+Math.cos(t)*r,cy+Math.sin(t)*r);g.stroke()}}
 g.setLineDash([2,5]);g.beginPath();const E=R2*s+30;g.moveTo(cx-E,cy);g.lineTo(cx+E,cy);g.moveTo(cx,cy-E);g.lineTo(cx,cy+E);g.stroke();g.setLineDash([]);
-g.fillStyle=C['ink-2'];g.font='10px ui-monospace,SFMono-Regular,Menlo,monospace';g.textAlign='left';
-g.textAlign='right';g.textBaseline='middle';const la=-3*Math.PI/4;for(const [R,t] of [[R1,'R1 · direkt zusammen gekauft'],[R2,'R2 · zweiter Schritt']])g.fillText(t,cx+Math.cos(la)*R*s-6,cy+Math.sin(la)*R*s);g.restore();
+g.restore();
 // Kanten: Breite = Bindung; Ocker, wenn das Ziel fehlt (kräftiger, je höher die Chance), sonst Petrol-Haarlinie
 for(const [k,v] of pos){if(!v.parent)continue;const p=pos.get(v.parent);if(!p)continue;const n=N.get(k),w=weight(v.parent,k),miss=n&&!n.own;
 if(filter==='own'&&miss)continue;g.strokeStyle=miss?C.s2:C.s1;g.globalAlpha=miss?0.35+0.6*((n.chance||0)/100):0.4;g.lineWidth=0.8+5.5*w*Math.min(1.3,s);
@@ -1248,7 +1247,7 @@ def map_page(nav: Nav) -> bytes:
         "<button id=mreset class=mbtn type=button title='Ansicht zurücksetzen (Doppelklick auf freie Fläche)'>⌖</button></div>"
         "<div id=mtip class=mtip hidden></div>"
         "<div class=mlegend><div><i class=own></i>im Lager</div><div><i class=miss></i>fehlt</div><div><i class=arc></i>Bogen/Zahl = Chance (0–100)</div>"
-        "<div>Linienbreite = Bindung · Ocker = Ziel fehlt</div></div>"
+        "<div>Linienbreite = Bindung · Ocker = Ziel fehlt</div><div>innerer Kreis = direkt zusammen gekauft · äußerer = zweiter Schritt</div></div>"
         "<ol id=trail class=trail aria-label=Verlauf></ol></div>"
         "<aside class=mside><section id=mcard class=mcard aria-live=polite><p class=note>lädt …</p></section>"
         "<section class=mlist><h2>Fehlend in der Nähe</h2><ol id=missing></ol></section>"

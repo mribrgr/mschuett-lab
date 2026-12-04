@@ -341,6 +341,7 @@
       tokenNasFile = ../secrets/gatus-token-nas.age;
       tokenMacFile = ../secrets/gatus-token-mac.age;
       tokenClusterFile = ../secrets/gatus-token-cluster.age;
+      tokenLabFile = ../secrets/gatus-token-lab.age;
 
       # ⚠️ `''${VAR}` ist Gatus' eigene Env-Substitution, KEINE nix-Interpolation.
       # Deshalb hier escaped — im gerenderten YAML steht `${VAR}`, und Gatus
@@ -397,6 +398,21 @@
         # Modulkopf und `discoveryConfig`. Hier nur, was die Discovery nicht
         # sehen kann.
         endpoints:
+          # ── Agent-Lab (Azure Batch Spot, nix-config/lab/hosts/lab-spot) ──
+          # /ping ist der unauthentifizierte Health-Pfad des oauth2-proxy vor Hermes: 200 heißt
+          # Primär-Knoten, Cilium-Gateway und Zertifikat stehen. Eine Spot-Verdrängung kostet
+          # ~10 min (neuer Knoten + Restore) → Alarm nach 3 Fehlschlägen = ~6 min.
+          - name: hermes
+            group: agent-lab
+            url: https://hermes.mberger.lab.mauritiusberger.de/ping
+            interval: 2m
+            conditions:
+              - "[STATUS] == 200"
+              - "[CERTIFICATE_EXPIRATION] > 240h"
+            alerts:
+              - type: ntfy
+                description: "Agent-Lab (Spot) nicht erreichbar – Knoten verdrängt/neu gestartet oder Gateway kaputt"
+
           # Kein eigener Listener, sondern ein Pfad an chat.steinaberfein.de.
           # Der Datei-Sidecar läuft im bricklink-mcp-Pod und /healthz liegt vor
           # der Signatur-Prüfung (modules/bricklink-mcp.nix) — 200 heißt also:
@@ -548,6 +564,18 @@
         #     NAS-Alarm drei Intervalle, der restic-Alarm bis zu 90 h.
         # Effektiv alarmiert Gatus damit nach 1–2 Intervallen Stille.
         external-endpoints:
+          # Agent-Lab-Primär pusht nach JEDER erfolgreichen restic-Sicherung (alle 15 min).
+          # 45m = drei verpasste: Knoten weg, Restore hängt oder Sicherung kaputt.
+          - name: backup
+            group: agent-lab
+            token: ''${GATUS_TOKEN_LAB}
+            heartbeat:
+              interval: 45m
+            alerts:
+              - type: ntfy
+                failure-threshold: 1
+                description: "Agent-Lab: seit 45 min keine Zustandssicherung (Primär weg oder restic kaputt)"
+
           # Push alle 30 s aus einem Dauerdienst auf dem NAS
           # (homelab/modules/features/nas-heartbeat.nix, intervalSec). 2m =
           # vier verpasste Pushes; Alarm 2–4 min nach dem Ausfall, auch kurze
@@ -698,6 +726,7 @@
         gatus-token-nas.file = tokenNasFile;
         gatus-token-mac.file = tokenMacFile;
         gatus-token-cluster.file = tokenClusterFile;
+        gatus-token-lab.file = tokenLabFile;
       };
 
       # agenix → k8s-Secret, gleiches Muster wie modules/searxng.nix. Die Werte
@@ -727,6 +756,7 @@
           (builtins.hashFile "sha256" tokenNasFile)
           (builtins.hashFile "sha256" tokenMacFile)
           (builtins.hashFile "sha256" tokenClusterFile)
+          (builtins.hashFile "sha256" tokenLabFile)
         ];
         script = ''
           set -euo pipefail
@@ -745,6 +775,7 @@
           printf '%s' "$(cat ${config.age.secrets.gatus-token-nas.path})" > "$tmp/GATUS_TOKEN_NAS"
           printf '%s' "$(cat ${config.age.secrets.gatus-token-mac.path})" > "$tmp/GATUS_TOKEN_MAC"
           printf '%s' "$(cat ${config.age.secrets.gatus-token-cluster.path})" > "$tmp/GATUS_TOKEN_CLUSTER"
+          printf '%s' "$(cat ${config.age.secrets.gatus-token-lab.path})" > "$tmp/GATUS_TOKEN_LAB"
 
           out=$(k3s kubectl create secret generic gatus-secrets -n ${ns} \
             --from-file="$tmp/GATUS_OIDC_CLIENT_SECRET" \
@@ -752,6 +783,7 @@
             --from-file="$tmp/GATUS_TOKEN_NAS" \
             --from-file="$tmp/GATUS_TOKEN_MAC" \
             --from-file="$tmp/GATUS_TOKEN_CLUSTER" \
+            --from-file="$tmp/GATUS_TOKEN_LAB" \
             --dry-run=client -o yaml | k3s kubectl apply -f -)
           echo "$out"
           if ! echo "$out" | grep -q 'unchanged'; then

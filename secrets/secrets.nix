@@ -211,4 +211,7 @@ in
   "gatus-token-nas.age".publicKeys = all ++ [ netcup ];
   "gatus-token-mac.age".publicKeys = all ++ [ netcup ];
   "gatus-token-cluster.age".publicKeys = all ++ [ netcup ];
+  # Agent-Lab (Batch-Spot, nix-config/lab/hosts/lab-spot): dasselbe Token liegt als
+  # nix-config/lab/secrets/gatus-token-lab.age (zusammen rotieren); Push nach jeder Sicherung.
+  "gatus-token-lab.age".publicKeys = all ++ [ netcup ];
 }

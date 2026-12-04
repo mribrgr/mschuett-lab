@@ -334,6 +334,9 @@ tr.rowlink{cursor:pointer}tr.rowlink:hover td{background:var(--wash)}tr.rowlink:
 .wrow input{width:56px;font:inherit;padding:2px 4px;border:1px solid var(--border);border-radius:4px;background:var(--surface);color:var(--ink)}.wrm{border:0;background:none;color:var(--ink-2);cursor:pointer}
 .wishact{display:flex;gap:6px;margin-top:8px}.sr{position:absolute;width:1px;height:1px;overflow:hidden;clip:rect(0 0 0 0)}
 @media (max-width:900px){.mapwrap{grid-template-columns:1fr;height:auto}.mapstage{height:72vh}.mlegend{display:none}}
+iframe.mapembed{display:block;width:100%;height:clamp(520px,78vh,780px);border:0;border-radius:var(--r-m,6px);margin-top:6px;background:var(--surface)}
+.embed main{padding:0;max-width:none}.embed .mapwrap{grid-template-columns:1fr;height:100vh;min-height:0;gap:0}
+.embed .mside,.embed .maptools,.embed .trail{display:none}.embed .mapstage{border:0;border-radius:0}.embed .mlegend{bottom:10px}
 """
 
 TIP_JS = """
@@ -538,21 +541,15 @@ mk('path',{class:'line',d});mk('circle',{class:'end',cx:x(pts[pts.length-1][0]).
 const snapNode=el('span');snapNode.id='snapstate';snapNode.setAttribute('aria-live','polite');
 // Ausschnitt des Beziehungsgraphen: Mitte = dieses Teil, außen die stärksten Nachbarn (näher = stärker,
 // größer = mehr gemeinsame Bestellungen, gefüllt = habt ihr). Jeder Knoten führt zu seiner Teilseite.
-function egograph(g){const box=$('graph');box.replaceChildren();if(!g||!g.nodes||!g.nodes.length){box.hidden=true;return}box.hidden=false;
-const ns='http://www.w3.org/2000/svg',W=720,H=340,cx=W/2,cy=H/2,svg=document.createElementNS(ns,'svg'),mk=(n,a,p)=>{const q=document.createElementNS(ns,n);for(const k in a)q.setAttribute(k,a[k]);(p||svg).append(q);return q};
-svg.setAttribute('viewBox','0 0 '+W+' '+H);svg.setAttribute('role','img');svg.setAttribute('aria-label','Beziehungsgraph: '+g.nodes.length+' Nachbarn');
-const mx=Math.max(...g.nodes.map(n=>n.n)),k=g.nodes.length;
-g.nodes.forEach((n,i)=>{const a=-Math.PI/2+2*Math.PI*i/k,rad=70+(1-Math.min(1,n.w))*150,x=cx+Math.cos(a)*rad*1.45,y=cy+Math.sin(a)*rad*0.72;
-mk('line',{x1:cx,y1:cy,x2:x,y2:y,class:'gl','stroke-width':(1+4*n.w).toFixed(1)});n._x=x;n._y=y});
-for(const n of g.nodes){const a=document.createElementNS(ns,'a');a.setAttribute('href',n.url);svg.append(a);const r=5+9*Math.sqrt(n.n/mx);
-mk('circle',{cx:n._x,cy:n._y,r:r.toFixed(1),class:n.own?'gn own':'gn'},a);
-const t=mk('text',{x:n._x,y:n._y+r+12,'text-anchor':'middle',class:'gt'},a);t.textContent=n.label;
-const s2=mk('text',{x:n._x,y:n._y+r+24,'text-anchor':'middle',class:'gs'},a);s2.textContent=n.sub||'';
-const ti=document.createElementNS(ns,'title');ti.textContent=n.label+' '+(n.sub||'')+' · '+n.n+' gemeinsame Bestellungen · Stärke '+Math.round(100*n.w)+' %'+(n.own?' · habt ihr':'');a.append(ti)}
-mk('circle',{cx,cy,r:16,class:'gc'});const c=mk('text',{x:cx,y:cy+4,'text-anchor':'middle',class:'gct'});c.textContent=g.center;
-const ml=el('a','btn','In der Map öffnen →');const pq=new URLSearchParams(location.search);ml.href='/map?type='+encodeURIComponent(pq.get('type')||'P')+'&no='+encodeURIComponent(pq.get('no')||'')+'&color='+encodeURIComponent(pq.get('color')||'0');
-ml.style.float='right';box.append(ml,el('div','label','Oft zusammen gekauft — Ausschnitt des Beziehungsgraphen (klicken = weiter)'),svg,
-el('div','legend','näher = stärkere Bindung · größer = mehr gemeinsame Bestellungen · gefüllt = habt ihr'))}
+// Ausschnitt des Beziehungsgraphen auf der Teilseite: dieselbe Komponente wie /map (eingebettet,
+// ohne Seitenleiste) — Bilder, im Lager/fehlt, Chance, Kantengewicht. Klick führt zur Teilseite des Knotens.
+function egograph(g){const box=$('graph');if(!g||!g.nodes||!g.nodes.length){box.replaceChildren();box.hidden=true;return}box.hidden=false;
+const pq=new URLSearchParams(location.search),shop=(document.getElementById('shop')||{}).value||'';
+const qs2='type='+encodeURIComponent(pq.get('type')||'P')+'&no='+encodeURIComponent(pq.get('no')||'')+'&color='+encodeURIComponent(pq.get('color')||'0')+(shop?'&store='+encodeURIComponent(shop):'');
+const cur=box.querySelector('iframe');if(cur&&cur.dataset.q===qs2)return;box.replaceChildren();
+const ml=el('a','btn','In der Map öffnen →');ml.href='/map?'+qs2;ml.style.float='right';
+const fr=el('iframe','mapembed');fr.src='/map?embed=1&'+qs2;fr.dataset.q=qs2;fr.loading='lazy';fr.title='Beziehungsgraph dieses Teils';
+box.append(ml,el('div','label','Oft zusammen gekauft — Ausschnitt der Map (Klick auf ein Teil öffnet dessen Seite)'),fr)}
 function crumbs(en){const nav=$('crumbs');nav.replaceChildren();nav.hidden=!en||!en.list;if(!en||!en.list)return;
 const back=el('button','back','← zurück');back.type='button';
 back.onclick=()=>{if(document.referrer.startsWith(location.origin+'/')&&history.length>1)history.back();else location.href=en.list};
@@ -1073,7 +1070,7 @@ const $=id=>document.getElementById(id),el=(t,c,x)=>{const n=document.createElem
 const store=(document.getElementById('shop')||{}).value||new URLSearchParams(location.search).get('store')||'';
 const cvs=$('map'),g=cvs.getContext('2d'),N=new Map(),A=new Map(),pos=new Map(),IM=new Map(),Q=[];
 let version=null,focus=null,prev=null,sel=null,hover=null,filter='all',cam={x:0,y:0,s:1},anim=null,dirty=true,active=0,trail=[];
-const reduce=matchMedia('(prefers-reduced-motion: reduce)').matches,R1=180,R2=340;
+const reduce=matchMedia('(prefers-reduced-motion: reduce)').matches,R1=180,R2=340,EMBED=document.body.classList.contains('embed');
 const C={};function colors(){const cs=getComputedStyle(document.documentElement);
 for(const k of ['ink','ink-2','hair','axis','surface','plane','raised','s1','s2','accent','on-accent'])C[k]=cs.getPropertyValue('--'+k).trim()||'#888';dirty=true}
 colors();matchMedia('(prefers-color-scheme: dark)').addEventListener('change',colors);
@@ -1108,13 +1105,14 @@ im.onload=()=>{const S=112,c=document.createElement('canvas');c.width=c.height=S
 x.fillStyle='#fff';x.fillRect(0,0,S,S);const sc=Math.min(S/im.naturalWidth,S/im.naturalHeight)*0.84,w=im.naturalWidth*sc,h=im.naturalHeight*sc;
 x.drawImage(im,(S-w)/2,(S-h)/2,w,h);e.c=c;e.st='ok';active--;dirty=true;pump()};
 im.onerror=()=>{e.st='err';active--;pump()};im.src=u}}
-// ── Zeichnen nur bei Bedarf ──
+// ── Zeichnen nur bei Bedarf ── (Fortschritt aus performance.now() und geklemmt: der rAF-Zeitstempel kann älter sein als
+// der Animationsstart — in gedrosselten iframes um Sekunden; ungeklemmt flogen die Knoten dann aus dem Bild)
 function frame(now){requestAnimationFrame(frame);let moving=false;
-if(anim){const p=anim.d?Math.min(1,(now-anim.t0)/anim.d):1,e=1-Math.pow(1-p,3);for(const v of pos.values()){v.x=v.sx+(v.tx-v.sx)*e;v.y=v.sy+(v.ty-v.sy)*e}if(p>=1)anim=null;moving=true}
+if(anim){const p=anim.d?Math.min(1,Math.max(0,(performance.now()-anim.t0)/anim.d)):1,e=1-Math.pow(1-p,3);for(const v of pos.values()){v.x=v.sx+(v.tx-v.sx)*e;v.y=v.sy+(v.ty-v.sy)*e}if(p>=1)anim=null;moving=true}
 if(dirty||moving){dirty=false;draw();window.__mapFrames=(window.__mapFrames||0)+1}}
 const view=()=>{const Wd=cvs.clientWidth,H=cvs.clientHeight;return {W:Wd,H,cx:Wd/2+cam.x,cy:H/2+cam.y+14,s:cam.s}};
-// Beide Ringe passen in die Fläche (auch am Handy); Werkzeugleiste oben und Verlauf unten abgezogen.
-const fit=()=>{const Wd=cvs.clientWidth,H=cvs.clientHeight;return Math.min(1.15,Math.max(0.42,Math.min(Wd-24,H-120)/(2*R2+150)))};
+// Beide Ringe passen in die Fläche (auch am Handy); Werkzeugleiste oben und Verlauf unten abgezogen (eingebettet gibt es beide nicht).
+const fit=()=>{const Wd=cvs.clientWidth,H=cvs.clientHeight;return Math.min(1.15,Math.max(0.42,Math.min(Wd-24,H-(EMBED?40:120))/(2*R2+150)))};
 function rad(v,s){const b=v.ring===0?40:v.ring===1?25:19;return b*Math.min(1.35,Math.max(0.55,s))}
 function draw(){const d=devicePixelRatio||1,{W:Wd,H,cx,cy,s}=view();if(cvs.width!==Math.round(Wd*d)||cvs.height!==Math.round(H*d)){cvs.width=Math.round(Wd*d);cvs.height=Math.round(H*d)}
 g.setTransform(d,0,0,d,0,0);g.clearRect(0,0,Wd,H);const X=v=>cx+v.x*s,Y=v=>cy+v.y*s;
@@ -1157,14 +1155,15 @@ const k=hit(e.offsetX,e.offsetY);if(k!==hover){hover=k;dirty=true;mark()}cvs.sty
 cvs.addEventListener('pointerup',e=>{pts.delete(e.pointerId);if(pts.size<2)pinch=null;const d=drag;drag=null;if(!d||d.moved)return;const k=hit(e.offsetX,e.offsetY);
 if(!k){sel=null;dirty=true;card(focus);return}
 // Touch: erster Tipp wählt aus (Karte), zweiter fokussiert. Maus: Klick fokussiert.
-if(e.pointerType==='touch'&&sel!==k){sel=k;dirty=true;card(k);showTip(k,e.offsetX,e.offsetY);return}if(k!==focus)focusOn(k)});
+if(e.pointerType==='touch'&&sel!==k){sel=k;dirty=true;card(k);showTip(k,e.offsetX,e.offsetY);return}if(EMBED){openPage(k);return}if(k!==focus)focusOn(k)});
 cvs.addEventListener('pointerleave',()=>{hover=null;tip.hidden=true;dirty=true;mark()});
 cvs.addEventListener('wheel',e=>{e.preventDefault();const {W:Wd,H}=view(),f=Math.exp(-e.deltaY*0.0016),ns=Math.min(2.6,Math.max(0.35,cam.s*f)),k=ns/cam.s,
 px=e.offsetX-Wd/2,py=e.offsetY-H/2;cam.x=px-(px-cam.x)*k;cam.y=py-(py-cam.y)*k;cam.s=ns;dirty=true},{passive:false});
 cvs.addEventListener('dblclick',e=>{if(!hit(e.offsetX,e.offsetY)){cam={x:0,y:0,s:fit()};dirty=true}});
 new ResizeObserver(()=>{dirty=true}).observe(cvs);
 // ── Fokus, Karte, Listen, Verlauf ──
-async function focusOn(k,push=true){if(!k)return;prev=focus;focus=k;sel=k;
+function openPage(k){(window.top||window).location.href='/w/teil?'+q(k)}
+async function focusOn(k,push=true){if(!k)return;if(EMBED)push=false;prev=focus;focus=k;sel=k;
 if(push)history[push==='replace'?'replaceState':'pushState']({k},'','?'+q(k)+(store?'&store='+encodeURIComponent(store):''));
 await load([k]);if(!N.has(k)){$('mcard').replaceChildren(el('p','note','Dieses Teil kommt im Beziehungsgraphen nicht vor.'));return}
 cam={x:0,y:0,s:fit()};layout();card(k);trailAdd(k);announce(k);side();
@@ -1221,7 +1220,7 @@ if(e.key==='Backspace'){e.preventDefault();history.back();return}
 if(document.activeElement!==cvs)return;const o=ringOrder();if(!o.length)return;
 if(e.key==='ArrowRight'||e.key==='ArrowDown'||e.key==='ArrowLeft'||e.key==='ArrowUp'){e.preventDefault();const i=o.indexOf(sel),d=(e.key==='ArrowRight'||e.key==='ArrowDown')?1:-1;
 sel=o[(i<0?0:(i+d+o.length))%o.length];hover=sel;dirty=true;card(sel);announce(sel);mark()}
-if(e.key==='Enter'&&sel&&sel!==focus){e.preventDefault();focusOn(sel)}});
+if(e.key==='Enter'&&sel&&sel!==focus){e.preventDefault();EMBED?openPage(sel):focusOn(sel)}});
 for(const b of document.querySelectorAll('.mfilter button'))b.onclick=()=>{filter=b.dataset.f;for(const x of document.querySelectorAll('.mfilter button'))x.setAttribute('aria-pressed',x===b);layout();side()};
 $('mreset').onclick=()=>{cam={x:0,y:0,s:fit()};dirty=true};
 addEventListener('popstate',()=>{const p=new URLSearchParams(location.search);if(p.get('no'))focusOn((p.get('type')||'P')+'|'+p.get('no')+'|'+(p.get('color')||'0'),false)});
@@ -1233,7 +1232,7 @@ if(d.results.length)focusOn(d.results[0].k,'replace');else $('mcard').replaceChi
 """
 
 
-def map_page(nav: Nav) -> bytes:
+def map_page(nav: Nav, embed: bool = False) -> bytes:
     """Beziehungsgraph als „endlose“ Mindmap: Fokus in der Mitte, Ring 1/2 = Nachbarn, Bilder je Teil.
     Alles Weitere (Daten, Layout, Interaktion) macht MAP_JS über /api/graph/*."""
     body = (
@@ -1255,4 +1254,9 @@ def map_page(nav: Nav) -> bytes:
         "<div class=wishact><button id=wexport class=btn type=button>Als Wanted List (XML)</button><button id=wclear class=btn type=button>leeren</button></div></section></aside>"
         "<div id=live class=sr aria-live=polite></div></div>"
     )
+    if embed:
+        # Für die Teilseite (iframe): nur die Bühne, ohne Navigation und Seitenleiste.
+        return ('<!doctype html><html lang="de"><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">'
+                f"<title>Map</title><style>{CSS}</style><body class=embed><main class=wide>{body}</main>"
+                f"<script>{MAP_JS}</script></body></html>").encode()
     return page("Map", body, nav, "/map", script=f"<script>{MAP_JS}</script>", wide=True, head=False)

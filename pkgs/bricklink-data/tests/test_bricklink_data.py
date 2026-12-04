@@ -1190,7 +1190,9 @@ def test_sets() -> None:
     assert sum(ctx.state.quota_detail(s)["classes"].get("interactive", 0) for s in ("alpha", "beta")) == 1
     assert jobs.status(ctx)["sets"]["fetched_total"] == 2 and jobs.status(ctx)["sets"]["open"] == 0  # inkl. Abruf auf Anfrage
     # Teilseite: Set → Inhalt, Teil → „kommt vor in“ (ohne Ersatz-/Alternativteile), jeweils verlinkt.
-    inh = tools.run(ctx, "teil", {"type": "S", "no": "7644-1"})["extra"][2]
+    st = tools.run(ctx, "teil", {"type": "S", "no": "7644-1"})
+    assert "Farbe" not in st["entity"]["meta"] and "Not Applicable" not in st["entity"]["meta"], st["entity"]  # Sets haben keine Farbe
+    inh = st["extra"][2]
     assert inh["title"].startswith("Inhalt") and len(inh["rows"]) == 2 and sum(r["qty"] for r in inh["rows"]) == 6, inh
     part = inh["rows"][0]
     assert part["part_url"] == f"/w/teil?type=P&no=3001&color={part['color_id']}", part
@@ -1243,6 +1245,8 @@ def test_relations() -> None:
     assert graph.search(ctx, "b", "")[0]["no"] == "B" and graph.start(ctx, "")[0]["no"] == "B"
     assert server.App(ctx).handle("/map", {})[0] == 200 and "MAP_JS" not in server.App(ctx).handle("/map", {})[2].decode()
     assert json.loads(server.App(ctx).handle("/api/graph/nodes", {"keys": "P|B|1"})[2])["adj"]["P|B|1"]
+    emb = server.App(ctx).handle("/map", {"embed": "1", "type": "P", "no": "B", "color": "1"})[2].decode()
+    assert "class=embed" in emb and "<nav" not in emb and "id=map" in emb, emb[:300]  # Teilseite bettet dieselbe Map ein
     assert kaufen["rows"][0]["map_url"] == "/map?type=P&no=B&color=1"
     # Zeitlimit: bricht DuckDB eine Abfrage ab (Timer → interrupt), scheitert der Lauf sauber mit Meldung,
     # die Job-Sperre ist wieder frei und der letzte Stand bleibt nutzbar.

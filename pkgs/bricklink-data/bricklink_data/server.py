@@ -203,7 +203,7 @@ class App:
         if path == "/api/tools":
             return _json(200, tools.specs(ctx))
         if path == "/map":
-            return 200, "text/html; charset=utf-8", ui.map_page(nav(ctx, shop))
+            return 200, "text/html; charset=utf-8", ui.map_page(nav(ctx, shop), embed=query.get("embed") == "1")
         if path.startswith("/api/graph/"):
             store = query.get("store") or ""
             store = store if store in {st.slug for st in ctx.settings.bl.stores} else ""

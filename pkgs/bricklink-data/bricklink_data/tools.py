@@ -1338,9 +1338,10 @@ def _teil(ctx: Context, p: dict[str, str]) -> dict[str, Any]:
         r["part"] = f"{r['item_no']}" + (f" · {r['name']}" if r.get("name") else "") + (f" ({r['color']})" if r.get("color") else "")
         r["part_url"] = f"/w/teil?type={r['item_type']}&no={r['item_no']}&color={r['color_id']}"
     return {
-        "entity": {"name": f"{no} · {name}" if name else no, "user": no, "country": t, "external": ext, "img": img,
+        "entity": {"name": f"{no} · {html.unescape(name)}" if name else no, "user": no, "country": t, "external": ext, "img": img,
                    "ext_label": "Katalog auf BrickLink ↗",
-                   "meta": " · ".join(x for x in (TYPES.get(t, t), cname or f"Farbe {color}", cat) if x),
+                   "meta": " · ".join(x for x in (TYPES.get(t, t), None if color == 0 or cname == "(Not Applicable)" else (cname or f"Farbe {color}"),
+                                                  html.unescape(cat) if cat else None) if x),
                    "stamp": f"Price Guide und Ledger, letzte {days} Tage" + ("" if pg else " · kein Price Guide-Stand"),
                    "list": "/", "list_label": "Übersicht"},
         "spark": {"label": f"verkaufte Stück je Woche, {days} Tage", "points": sorted([k, v] for k, v in week.items())},
@@ -1586,6 +1587,11 @@ def run(ctx: Context, name: str, params: dict[str, str] | None = None) -> dict[s
             p.setdefault(c["key"], c["default"])
     res = TOOLS[name][1](ctx, p)
     rows = res.pop("rows")
+    # Katalognamen kommen von BrickLink HTML-kodiert („&#40;“) — einmal zentral lesbar machen.
+    for r in rows:
+        n = r.get("name")
+        if isinstance(n, str) and "&" in n:
+            r["name"] = html.unescape(n)
     for key, field in (res.pop("filters", None) or {}).items():
         if p.get(key):
             rows = [r for r in rows if r.get(field) == p[key]]

@@ -717,6 +717,70 @@
                 failure-threshold: 1
                 success-threshold: 1
                 description: "NAS-Pull der velero-Backups fehlgeschlagen oder seit 30+ h still"
+
+          # Persönlicher Assistent (nix-config docs/superpowers/specs/2026-12-05-persoenlicher-assistent-design.md §4.8).
+          # Macs pushen per launchd alle 5 min (base/_memwatch.sh, Rolle client) – OHNE Heartbeat: ein schlafender
+          # Mac pusht nicht und soll nicht alarmieren. Der NAS pusht alle 60 s (Rolle server) mit Heartbeat.
+          - name: mbp-verbindung
+            group: gedaechtnis
+            token: ''${GATUS_TOKEN_MAC}
+            alerts:
+              - type: ntfy
+                failure-threshold: 2
+                description: "MacBook Pro: Weg zum Gedächtnis gestört (netbird, claude-mem-Worker oder Honcho) – Grund auf der Statusseite"
+          - name: mbp-outbox
+            group: gedaechtnis
+            token: ''${GATUS_TOKEN_MAC}
+            alerts:
+              - type: ntfy
+                failure-threshold: 2
+                description: "MacBook Pro: claude-mem-Outbox staut sich oder verfällt"
+          - name: mbp-verlust
+            group: gedaechtnis
+            token: ''${GATUS_TOKEN_MAC}
+            alerts:
+              - type: ntfy
+                failure-threshold: 2
+                description: "MacBook Pro: claude-mem hat Ereignisse nicht erfasst – Nachholen (cm-replay) ausstehend"
+          - name: air-verbindung
+            group: gedaechtnis
+            token: ''${GATUS_TOKEN_MAC}
+            alerts:
+              - type: ntfy
+                failure-threshold: 2
+                description: "MacBook Air: Weg zum Gedächtnis gestört (netbird, claude-mem-Worker oder Honcho) – Grund auf der Statusseite"
+          - name: air-outbox
+            group: gedaechtnis
+            token: ''${GATUS_TOKEN_MAC}
+            alerts:
+              - type: ntfy
+                failure-threshold: 2
+                description: "MacBook Air: claude-mem-Outbox staut sich oder verfällt"
+          - name: air-verlust
+            group: gedaechtnis
+            token: ''${GATUS_TOKEN_MAC}
+            alerts:
+              - type: ntfy
+                failure-threshold: 2
+                description: "MacBook Air: claude-mem hat Ereignisse nicht erfasst – Nachholen (cm-replay) ausstehend"
+          - name: nas-claude-mem
+            group: gedaechtnis
+            token: ''${GATUS_TOKEN_NAS}
+            heartbeat:
+              interval: 5m
+            alerts:
+              - type: ntfy
+                failure-threshold: 3
+                description: "claude-mem-Worker auf dem NAS nicht erreichbar"
+          - name: nas-honcho
+            group: gedaechtnis
+            token: ''${GATUS_TOKEN_NAS}
+            heartbeat:
+              interval: 5m
+            alerts:
+              - type: ntfy
+                failure-threshold: 3
+                description: "Honcho auf dem NAS nicht erreichbar oder Datenbank-Abfrage scheitert"
       '';
     in
     {

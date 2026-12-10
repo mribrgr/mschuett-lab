@@ -317,6 +317,21 @@
           ];
         };
 
+        # Natives Kanban/Dashboard des Signal-Hermes auf dem NAS (nix-config: nas-assistant/kanban-board),
+        # nur im netbird-Mesh erreichbar; öffentlicher Client mit PKCE wie hermes-mberger.
+        systems.oauth2.hermes-nas = {
+          displayName = "Hermes (NAS)";
+          public = true;
+          originUrl = "https://hermes.lab.mauritiusberger.de/auth/callback";
+          originLanding = "https://hermes.lab.mauritiusberger.de/";
+          preferShortUsername = true;
+          scopeMaps.web-mberger-users = [
+            "openid"
+            "profile"
+            "email"
+          ];
+        };
+
         systems.oauth2.open-webui = {
           displayName = "Open WebUI";
           originUrl = "${chatOrigin}/oauth/oidc/callback";

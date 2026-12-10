@@ -1400,7 +1400,10 @@ def _haendler(ctx: Context, p: dict[str, str]) -> dict[str, Any]:
         return _haendler_order(ctx, country, p["order"], next((o for o in data["orders"] if o["key"] == p["order"]), None))
     st = sellers.status(ctx)
     since = f"{data['first']:%d.%m. %H:%M}" if data.get("first") else "–"
-    basis = (f"Händler-Sync seit {since} UTC, {_count(data.get('windows') or 0)} Fenster à {s.sellers_interval_minutes} min · "
+    home_s = (st.get("plan") or {}).get("home_s")
+    every = (f"{round(home_s)} s" if home_s < 120 else f"{home_s / 60:.0f} min") if home_s else f"{s.sellers_interval_minutes} min"
+    basis = (f"Händler-Sync seit {since} UTC, {_count(data.get('windows') or 0)} Fenster (eigenes Land etwa alle {every}, "
+             f"übrige mindestens alle {s.sellers_rest_minutes} min) · "
              f"{_count(st['stores'])} Shops in {st['countries']} Ländern · " + _basis(ctx, days))
     if (p.get("view") or "bestellungen") == "shops":
         return {

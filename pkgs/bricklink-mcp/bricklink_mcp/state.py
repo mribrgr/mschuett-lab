@@ -105,6 +105,28 @@ class State:
             )
             self._db.commit()
 
+    def spend_emergency(self, store: str, n: int, limit: int) -> None:
+        """Notbudget, wenn der zentrale Kontingent-Dienst ausfällt — gezählt nach BrickLink-Tag
+        (Wechsel 06:00 UTC), unter eigenem Schlüssel in derselben Tabelle."""
+        from datetime import datetime, timedelta, timezone
+
+        bl_day = (datetime.now(timezone.utc) - timedelta(hours=6)).date().isoformat()
+        key = f"{store}#notbudget"
+        with self._lock:
+            row = self._db.execute("SELECT calls FROM quota WHERE day=? AND store=?", (bl_day, key)).fetchone()
+            used = row[0] if row else 0
+            if used + n > limit:
+                raise Quota(
+                    f"Kontingent-Dienst nicht erreichbar und Notbudget für {store!r} aufgebraucht "
+                    f"({used}/{limit} am BrickLink-Tag {bl_day}). Später nochmal versuchen."
+                )
+            self._db.execute(
+                "INSERT INTO quota(day, store, calls) VALUES(?, ?, ?) "
+                "ON CONFLICT(day, store) DO UPDATE SET calls = calls + ?",
+                (bl_day, key, n, n),
+            )
+            self._db.commit()
+
     def usage(self, store: str) -> dict[str, Any]:
         today = date.today().isoformat()
         with self._lock:

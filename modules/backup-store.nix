@@ -4,34 +4,11 @@
   ...
 }:
 {
-  # Zwischen-Store für den velero-Mirror auf das NAS.
-  # Design: nix-config/docs/superpowers/specs/2026-08-26-velero-nas-mirror-design.md
-  #
-  # ── Warum überhaupt ein Store IM Cluster ─────────────────────────────────────
-  # velero kann nur PUSHEN, und wohin es pusht, dafür braucht es ein Credential.
-  # Läge das Ziel auf dem NAS, müsste der Cluster einen NAS-Schlüssel halten und
-  # es bräuchte einen eingehenden Pfad ins Heimnetz. Stattdessen schreibt velero
-  # in diesen Store hier, und das NAS HOLT ihn ab (`ssh -N -L` + rclone, vom NAS
-  # initiiert). Ergebnis:
-  #   • der Cluster kennt kein NAS-Credential
-  #   • es gibt keinen Inbound-Pfad zum NAS, kein Port-Forward am Speedport
-  #   • Azure bleibt völlig unberührt und läuft weiter
-  #
-  # Der Store ist ZWISCHENLAGER, kein Backup-Ziel: er steht im selben
-  # Fehlerbereich wie die Quelle. Deshalb kurze TTL (168h, im Chart-Repo), die
-  # Historie hält das NAS über ZFS-Snapshots.
-  #
-  # ── Warum nix:0 und k3s-Manifest statt ArgoCD ────────────────────────────────
-  # Gleiche Begründung wie modules/steinaberfeinde.nix: ein nix:0-Ref IST ein
-  # Store-Pfad, den nur nix zur Eval-Zeit kennt. Ein Chart in git kann ihn nicht
-  # führen.
-  #
-  # ⚠️ NICHT hier, sondern im Chart-Repo (mribrgr/not-just-a-developer.com,
-  # deploy/chart/values.yaml): das AWS-Plugin von velero, die zweite BSL
-  # `staging` und der zweite Schedule. Grund: velero kommt dort als
-  # Chart-Abhängigkeit, und `provider: aws` verlangt den initContainer
-  # `velero-plugin-for-aws` — am 2026-08-26 lief nur das Azure-Plugin. Ein
-  # zweiter Ort für dieselbe Deployment-Definition wäre ein Kampf zweier Besitzer.
+  # velero pusht hierher, das NAS HOLT ab (`ssh -N -L` + rclone) — so kennt der Cluster kein
+  # NAS-Credential und es gibt keinen Inbound-Pfad ins Heimnetz. Zwischenlager, kein Backup-Ziel:
+  # kurze TTL, Historie auf dem NAS. k3s-Manifest statt ArgoCD (Grund: modules/steinaberfeinde.nix).
+  # ⚠️ velero-AWS-Plugin, BSL `staging` und zweiter Schedule liegen im Chart-Repo
+  # (not-just-a-developer.com, deploy/chart/values.yaml) — dort ist velero Chart-Abhängigkeit.
   perSystem =
     {
       pkgs,
@@ -41,8 +18,7 @@
     {
       packages.backup-store-image =
         let
-          # Eigene pkgs-Instanz mit dem nix-snapshotter-Overlay — Begründung
-          # (aarch64 + Diamond-Vermeidung) steht in modules/steinaberfeinde.nix.
+          # Eigene pkgs-Instanz mit Overlay (Grund: modules/steinaberfeinde.nix).
           pkgsSnap = import inputs.nixpkgs {
             inherit system;
             overlays = [ inputs.nix-snapshotter.overlays.default ];
@@ -52,17 +28,10 @@
           garage = pkgs.garage_2;
           configPath = "/etc/garage/garage.toml";
 
-          # Alle Befehlsformen und Exit-Codes am Binary 2.3.0 verifiziert
-          # (2026-08-26, lokaler Durchlauf gegen echte Garage-Instanzen):
-          #   `bucket create` auf Bestehendem → Exit 1, `key import` → Exit 1,
-          #   `bucket allow` wiederholt → Exit 0.
-          #
-          # ⚠️ KEINE Pipe von `garage` in einen früh aussteigenden Konsumenten
-          # (`grep -q`, `awk … exit`): der schließt die Pipe, garage bekommt
-          # SIGPIPE und PANICKT, und mit `pipefail` bricht das Skript ab. In der
-          # ersten Fassung des NAS-Pendants passierte das genau zwischen
-          # `layout assign` und `layout apply` — der Store blieb dauerhaft auf
-          # "Layout not ready". Deshalb: Ausgabe in Variablen, bash-Regex.
+          # Garage 2.3: `bucket create` auf Bestehendem und `key import` → Exit 1,
+          # `bucket allow` wiederholt → Exit 0.
+          # ⚠️ KEINE Pipe von `garage` in früh aussteigende Konsumenten (`grep -q`): garage
+          # panickt an SIGPIPE, mit pipefail bricht das Skript ab. Ausgabe in Variablen.
           bootstrap = pkgs.writeShellScript "backup-store-bootstrap" ''
             set -euo pipefail
             # Ohne copyToRoot hat das Image kein /bin — der PATH MUSS aus dem
@@ -132,11 +101,8 @@
             g bucket allow --read velero --key "$GARAGE_NAS_KEY_ID"
           '';
 
-          # Bootstrap-Logik gehört in die deklarative Einheit (CLAUDE.md), also in
-          # den Image-Entrypoint — nicht in einen Handgriff nach dem Deploy.
-          # Der Bootstrap läuft NEBEN dem Server, weil er den laufenden Server
-          # braucht; die Schleife wiederholt ihn alle 10 Minuten und korrigiert
-          # damit auch Drift (von Hand entzogene Berechtigungen o.Ä.).
+          # Bootstrap NEBEN dem Server (braucht ihn laufend); alle 10 min wiederholt, das
+          # korrigiert auch Drift.
           entrypoint = pkgs.writeShellScript "backup-store-entrypoint" ''
             set -euo pipefail
             export PATH="${pkgs.lib.makeBinPath [ pkgs.coreutils ]}"
@@ -161,25 +127,8 @@
         nixSnapshotter.buildImage {
           name = "backup-store";
           resolvedByNix = true;
-          # ⚠️ KEIN `copyToRoot`. Die erste Fassung hatte hier ein buildEnv mit
-          # bash/coreutils/garage — damit startete der Container NIE:
-          #   Error: failed to create containerd container:
-          #   open /nix/store/…-config-backup-store.json: not a directory
-          # (2026-08-27 am laufenden Cluster gesehen, Pod 9 h in
-          # CreateContainerError, 2742 Versuche).
-          #
-          # Ursache: `buildImage` bildet die Closure aus
-          # `rootPaths = [ configFile ] ++ copyToRoot` und nix-snapshotter
-          # mountet jeden Pfad daraus in den Container. `config-*.json` ist eine
-          # DATEI; sobald copyToRoot gesetzt ist, entsteht dafür ein
-          # Verzeichnis-Ziel, und `mount(2)` beantwortet Datei-auf-Verzeichnis
-          # mit ENOTDIR. Das funktionierende modules/steinaberfeinde.nix setzt
-          # copyToRoot ebenfalls nicht.
-          #
-          # Der Verzicht kostet nichts: die Skripte referenzieren bash (Shebang)
-          # und ihre Werkzeuge über absolute Store-Pfade bzw. den PATH oben, und
-          # genau dadurch landen sie in der Closure. Was fehlt, ist ein /bin/sh —
-          # für `kubectl exec` also den Pfad mitgeben:
+          # ⚠️ KEIN `copyToRoot`: damit startet der Container nie („config-….json: not a
+          # directory", CreateContainerError). Ohne /bin/sh für `kubectl exec` den Pfad mitgeben:
           #   kubectl -n backup-store exec deploy/backup-store -- \
           #     ${garage}/bin/garage -c ${configPath} status
           config.entrypoint = [ "${entrypoint}" ];
@@ -197,26 +146,18 @@
       img = self.packages.${pkgs.stdenv.hostPlatform.system}.backup-store-image;
 
       ns = "backup-store";
-      # Gepinnte ClusterIP. Nicht Kosmetik: der `permitopen`-Zwang im
-      # authorized_keys des Tunnel-Users nimmt eine LITERALE Adresse, kein
-      # Pattern und keinen Namen — eine wandernde ClusterIP bricht den Tunnel.
-      # 10.70.0.30 liegt im service-cidr (10.70.0.0/16) und ist frei: belegt sind
-      # dort nur .1 (apiserver) und .10 (kube-dns), am 2026-08-26 geprüft.
-      # Niedrige Adresse mit Absicht — dynamische ClusterIPs kommen bevorzugt aus
-      # dem oberen Band.
+      # Gepinnte ClusterIP: `permitopen` im authorized_keys des Tunnel-Users nimmt nur eine
+      # LITERALE Adresse. Niedrig im service-cidr, weil dynamische IPs aus dem oberen Band kommen.
       clusterIp = "10.70.0.30";
       s3Port = 3900;
 
-      # Öffentlicher Teil des Tunnel-Schlüssels. Der private liegt als
-      # nix-config/homelab/secrets/nas-pull-ssh-key.age auf dem NAS.
+      # Privater Teil: homelab/secrets/nas-pull-ssh-key.age (NAS).
       nasPullKey = "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIPh+4SKqGfFVm12R2UnS2thRhr0VVgmFEyslqwDMAzu5 nas-pull@nas";
 
       envSecret = ../secrets/backup-store-env.age;
       credSecret = ../secrets/velero-staging-credentials.age;
 
-      # Ohne das läuft der Secret-Oneshot nach einem Secret-Wechsel NIE wieder
-      # (RemainAfterExit + Unit referenziert nur Pfade). Muster und Begründung:
-      # modules/openwebui.nix.
+      # Ohne das läuft der Secret-Oneshot nach einem Secret-Wechsel NIE wieder.
       secretsChecksum = builtins.hashString "sha256" (
         builtins.concatStringsSep ":" (
           map (f: builtins.hashFile "sha256" f) [
@@ -254,12 +195,8 @@
         api_bind_addr = "127.0.0.1:3903"
       '';
 
-      # `velero.io/exclude-from-backup` wirkt laut Velero-Doku NUR auf das Objekt,
-      # das es trägt — eine gelabelte Namespace schließt ihren Inhalt NICHT aus.
-      # Deshalb an PVC und Pod, denn die sind die fs-backup-Kandidaten. Ohne das
-      # sichert velero diesen Store in sich selbst: der bestehende Schedule hat
-      # kein `includedNamespaces` und `defaultVolumesToFsBackup: true`, also ist
-      # jede neue PVC automatisch drin.
+      # Wirkt NUR auf das Objekt, das es trägt (nicht über die Namespace) — daher an PVC und
+      # Pod, sonst sichert velero diesen Store in sich selbst.
       excludeLabel = {
         "velero.io/exclude-from-backup" = "true";
       };
@@ -270,24 +207,15 @@
         velero-staging-credentials.file = credSecret;
       };
 
-      # Nur-Forwarding-User für den Pull vom NAS.
-      #
-      # `port-forwarding` MUSS neben `restrict` stehen: `restrict` schaltet laut
-      # sshd(8) ALLE Einschränkungen ein, inklusive Port-Forwarding, und
-      # `permitopen` allein hebt das nicht wieder auf. Ohne das Schlüsselwort
-      # scheitert der Tunnel.
-      #
-      # Ergebnis: keine Shell, kein PTY, kein Agent-/X11-Forwarding, und als
-      # Forward-Ziel ausschließlich diese eine Adresse.
+      # `port-forwarding` MUSS neben `restrict` stehen — `restrict` sperrt auch Port-Forwarding,
+      # `permitopen` allein hebt das nicht auf.
       users.groups.nas-pull = { };
       users.users.nas-pull = {
         isSystemUser = true;
         group = "nas-pull";
         description = "Nur-Forwarding-Zugang des NAS zum backup-store";
-        # nologin: für eine Forwarding-Session startet sshd keine Shell. Sollte
-        # der Tunnel je mit "This account is currently not available" scheitern,
-        # ist pkgs.bash der Ausweg — die Begrenzung macht `restrict`, nicht die
-        # Shell.
+        # Scheitert der Tunnel mit "This account is currently not available": pkgs.bash
+        # nehmen — die Begrenzung macht `restrict`, nicht die Shell.
         shell = "${pkgs.shadow}/bin/nologin";
         openssh.authorizedKeys.keys = [
           ''restrict,port-forwarding,permitopen="${clusterIp}:${toString s3Port}" ${nasPullKey}''
@@ -308,8 +236,7 @@
               name = "garage-config";
               namespace = ns;
             };
-            # Als Verzeichnis gemountet, nicht per subPath: der Mountpunkt-Ordner
-            # muss dann nicht im Image existieren.
+            # Als Verzeichnis gemountet (nicht subPath): der Mountpunkt muss nicht im Image existieren.
             data."garage.toml" = garageToml;
           }
           {
@@ -322,10 +249,6 @@
             };
             spec = {
               accessModes = [ "ReadWriteOnce" ];
-              # 20Gi bei gemessenen 257 MB local-path-Belegung des ganzen
-              # Clusters (2026-08-26) und TTL 168h. Reichlich Luft, und die
-              # Platte hat 445 GB frei. Die 2 TB in Azure sind überwiegend das
-              # restic-Repo des Macs, nicht velero.
               resources.requests.storage = "20Gi";
             };
           }
@@ -339,10 +262,7 @@
             spec = {
               replicas = 1;
               selector.matchLabels.app = "backup-store";
-              # Recreate, NICHT RollingUpdate: LMDB verträgt keinen zweiten
-              # Schreiber. Beim Rolling Update liefen zwei Pods auf demselben
-              # Node gleichzeitig auf dasselbe RWO-Volume — das korrumpiert die
-              # Metadaten-DB.
+              # Recreate: LMDB verträgt keinen zweiten Schreiber auf dem RWO-Volume.
               strategy.type = "Recreate";
               template = {
                 metadata.labels = {
@@ -353,10 +273,7 @@
                   containers = [
                     {
                       name = "garage";
-                      # nix:0 — der nix-snapshotter löst den Ref beim PULL aus dem
-                      # Store auf. IfNotPresent, nicht Never: mit Never lehnt der
-                      # kubelet vorher ab (ErrImageNeverPull), siehe
-                      # modules/steinaberfeinde.nix.
+                      # IfNotPresent, nicht Never (ErrImageNeverPull, s. modules/steinaberfeinde.nix).
                       image = img.image;
                       imagePullPolicy = "IfNotPresent";
                       envFrom = [ { secretRef.name = "backup-store-env"; } ];
@@ -386,10 +303,8 @@
                           cpu = "50m";
                           memory = "128Mi";
                         };
-                        # Kein CPU-Limit: Throttling während eines Backups würde
-                        # velero-Uploads verzögern, nicht schützen. Speicher
-                        # gedeckelt, weil LMDB-Caches sonst wachsen können und
-                        # der Host nur 7,7 GiB hat.
+                        # Kein CPU-Limit (Throttling verzögerte nur velero-Uploads); Speicher
+                        # gedeckelt, weil LMDB-Caches sonst wachsen.
                         limits.memory = "512Mi";
                       };
                     }
@@ -431,9 +346,8 @@
         ];
       };
 
-      # agenix → k8s-Secret. Zwei Ziele in zwei Namespaces:
-      #   backup-store/backup-store-env         RPC-Secret, Admin-Token, beide S3-Keys
-      #   default/velero-staging-credentials    AWS-Credential-Datei für die BSL
+      # agenix → zwei k8s-Secrets: backup-store/backup-store-env (RPC, Admin-Token, S3-Keys)
+      # und default/velero-staging-credentials (AWS-Credential-Datei für die BSL).
       systemd.services.backup-store-secrets = {
         description = "k8s-Secrets des backup-store aus agenix rendern";
         after = [ "k3s.service" ];
@@ -448,8 +362,7 @@
           Type = "oneshot";
           RemainAfterExit = true;
           PrivateTmp = true;
-          # Braucht k3s beim Kaltstart länger als die Warteschleife, wäre der
-          # Fehlschlag ohne Restart endgültig und das Secret NIE gerendert.
+          # Ohne Restart bliebe ein Fehlschlag (k3s-Kaltstart länger als die Warteschleife) endgültig.
           Restart = "on-failure";
           RestartSec = 15;
         };

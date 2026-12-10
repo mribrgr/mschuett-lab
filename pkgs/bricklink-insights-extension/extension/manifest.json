@@ -1,0 +1,52 @@
+{
+  "manifest_version": 3,
+  "name": "BrickLink Insights",
+  "short_name": "BL Insights",
+  "version": "1.0.0",
+  "description": "Zeigt beim Stöbern auf BrickLink, wie gut sich ein Teil verkauft – im eigenen Shop und am Markt (Score, Verkäufe, Lager, Sell-Through).",
+  "icons": {
+    "48": "icons/icon-48.png",
+    "96": "icons/icon-96.png",
+    "128": "icons/icon-128.png"
+  },
+  "background": {
+    "service_worker": "background.js",
+    "scripts": ["background.js"]
+  },
+  "action": {
+    "default_title": "BrickLink Insights",
+    "default_popup": "popup.html",
+    "default_icon": {
+      "48": "icons/icon-48.png",
+      "96": "icons/icon-96.png"
+    }
+  },
+  "options_ui": {
+    "page": "popup.html?options=1",
+    "open_in_tab": true
+  },
+  "permissions": ["cookies", "storage"],
+  "host_permissions": [
+    "*://www.bricklink.com/*",
+    "*://store.bricklink.com/*",
+    "https://chat.steinaberfein.de/*",
+    "https://chat.mauritiusberger.de/*"
+  ],
+  "content_scripts": [
+    {
+      "matches": ["*://www.bricklink.com/*", "*://store.bricklink.com/*"],
+      "js": ["content.js"],
+      "css": ["content.css"],
+      "run_at": "document_idle"
+    }
+  ],
+  "browser_specific_settings": {
+    "gecko": {
+      "id": "bricklink-insights@steinaberfein.de",
+      "strict_min_version": "140.0",
+      "data_collection_permissions": {
+        "required": ["websiteContent", "authenticationInfo"]
+      }
+    }
+  }
+}

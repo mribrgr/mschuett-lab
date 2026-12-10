@@ -11,10 +11,13 @@ dependencies = [
   "fastmcp",
   "requests",
   "requests-oauthlib",
+  "starlette",
+  "uvicorn",
 ]
 
 [project.scripts]
 bricklink-mcp = "bricklink_mcp.server:main"
+bricklink-insights-api = "bricklink_mcp.insights.api:main"
 
 [tool.setuptools.packages.find]
 include = ["bricklink_mcp*"]

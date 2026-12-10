@@ -1,13 +1,6 @@
 { ... }:
 {
-  # disko-Layout für die netcup-ARM-VPS (vda, 512 GB).
-  #
-  # Übernommen aus dem alten disk-config.nix im Repo-Root. Bewusst BEIBEHALTEN
-  # (ESP + LVM-PV + ext4-root), obwohl die laufende Ubuntu-Installation ein
-  # anderes Layout hat (vda1 256M /boot/efi, vda2 512M /boot, vda3 511G /) —
-  # disko partitioniert beim Install ohnehin neu, und LVM lässt später
-  # Volume-Erweiterung/Snapshots zu, ohne die Partitionstabelle anzufassen.
-  #
+  # LVM bewusst: erlaubt spätere Volume-Erweiterung/Snapshots, ohne die Partitionstabelle anzufassen.
   # ESP liegt auf /boot (nicht /boot/efi): systemd-boot erwartet genau das.
   flake.modules.nixos.netcup-disk-config =
     { lib, ... }:

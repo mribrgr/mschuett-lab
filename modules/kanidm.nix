@@ -1,57 +1,26 @@
 { inputs, self, ... }:
 {
-  # Kanidm als IdP für das OpenWebUI-SSO. Ein Pod aus EINEM nix:0-Image: ein initContainer
-  # (db-reindex + tls-init) und drei Container:
-  #
-  #   kanidmd    127.0.0.1:8443, TLS-pflichtig (kanidm hat keinen Plaintext-Modus)
-  #   nginx      :8080 → https://127.0.0.1:8443, proxy_ssl_verify off (nur Loopback)
-  #   provision  einmalig recover-account + kanidm-provision, danach sleep infinity
-  #
-  # ── Warum der nginx-Sidecar ────────────────────────────────────────────────────
-  # Envoy (Cilium Gateway) spricht Plaintext zum Backend, kanidm kann kein Plaintext.
-  # Die Alternativen wurden geprüft und verworfen:
-  #   • BackendTLSPolicy (CRD ist da, Cilium 1.20 unterstützt es): bräuchte ein echtes
-  #     LE-Zertifikat IM Pod, und kanidm liest Zertifikate nur bei Start oder SIGHUP neu
-  #     → alle 60 Tage ein Watcher-Sidecar, der SIGHUP schickt.
-  #   • TLSRoute-Passthrough: gleiches Renewal-Problem.
-  # Ein 10-Jahre-Self-Signed auf Loopback hat das Problem nicht; das ÖFFENTLICHE
-  # Zertifikat bleibt beim cert-manager am Gateway, wie bei allen anderen Hosts.
-  #
-  # ⚠️ Die HTTPRoute unten braucht den Gateway-LISTENER aus
-  # `charts/root-app/templates/gateway.yaml` — der kommt über ArgoCD aus dem GEPUSHTEN Repo.
-  # Ohne ihn melden die Routen `NoMatchingParent`, es gibt kein Zertifikat, und die
-  # :80-Redirect-Route schickt Browser in ein HTTPS mit Connection-Reset.
-  #
-  # ⚠️ `domain`/`origin` sind nach dem ersten Start praktisch nicht mehr änderbar — sie
-  # hängen an allen ausgestellten Credentials. Einmal richtig: idm.mauritiusberger.de.
-  #
-  # ⚠️ NICHT auf `kanidm_1_8` zurückgehen: upstream EOL, in nixpkgs mit
-  # knownVulnerabilities markiert. Ab 1.9 heißt das Unterkommando
-  # `kanidmd scripting recover-account`.
+  # nginx-Sidecar, weil Envoy Plaintext zum Backend spricht und kanidm keins kann; BackendTLSPolicy/
+  # TLSRoute verworfen (kanidm lädt Zertifikate nur bei Start/SIGHUP → Renewal-Watcher nötig).
+  # ⚠️ Die HTTPRoute braucht den Listener in charts/root-app/templates/gateway.yaml (ArgoCD, nur
+  # GEPUSHT wirksam); sonst NoMatchingParent und HTTPS endet im Connection-Reset.
+  # ⚠️ `domain`/`origin` sind nach dem ersten Start praktisch nicht mehr änderbar.
+  # ⚠️ NICHT auf `kanidm_1_8` zurück: upstream EOL, in nixpkgs knownVulnerabilities.
   perSystem =
     { pkgs, system, ... }:
     {
       packages.kanidm-image =
         let
-          # Eigene pkgs-Instanz für den Overlay — Begründung wie in
-          # modules/steinaberfeinde.nix: das nix-snapshotter-Flake publiziert Pakete NUR
-          # für x86_64-linux, der Overlay baut es dagegen aus dem Source und liefert
-          # `buildImage` auch auf aarch64. Lokal begrenzt, damit kein Diamond auf
-          # services.k3s.package entsteht.
+          # Eigene pkgs-Instanz mit Overlay (Grund: modules/steinaberfeinde.nix).
           pkgsSnap = import inputs.nixpkgs {
             inherit system;
             overlays = [ inputs.nix-snapshotter.overlays.default ];
           };
-          # Alles in EINEM Image: die drei Container unterscheiden sich nur im `command`.
-          # Ein zweites Image wäre ein zweiter Build ohne Gegenwert.
           root = pkgs.buildEnv {
             name = "kanidm-root";
             paths = [
-              # .withSecretProvisioning: trägt die zwei Patches von oddlama, ohne die
-              # kanidm-provision das OAuth2-Basic-Secret NICHT setzen kann (nur auslesen).
-              # Kostet einen Rust-Build ohne Binary-Cache — der läuft off-host in der
-              # aarch64-linux-VM des Macs (nix-config/mac/modules/linux-builder.nix), nie
-              # auf diesem Node.
+              # .withSecretProvisioning: ohne diese Patches kann kanidm-provision das OAuth2-
+              # Secret NICHT setzen. Rust-Build ohne Cache — off-host bauen, nie auf diesem Node.
               pkgs.kanidm_1_11.withSecretProvisioning # liefert kanidmd UND kanidm
               pkgs.kanidm-provision
               pkgs.nginx
@@ -73,9 +42,7 @@
           resolvedByNix = true;
           copyToRoot = [ root ];
           config = {
-            # Kleinschreibung: nix2container unmarshalt in ocispec.ImageConfig, und Go
-            # matcht JSON-Felder case-insensitive. Konvention dieses Repos, siehe
-            # modules/steinaberfeinde.nix.
+            # Kleinschreibung reicht: Go matcht die JSON-Felder case-insensitive.
             entrypoint = [ "/bin/kanidmd" ];
             env = [
               "PATH=/bin"
@@ -97,8 +64,7 @@
 
       domain = "idm.mauritiusberger.de";
       chatOrigin = "https://chat.steinaberfein.de";
-      # Webs von mberger im agentlab (nix-config/lab/modules/user-web.nix): je Dienst ein Host unter
-      # *.mberger.lab.mauritiusberger.de, davor oauth2-proxy (Client web-mberger, Cookie-Domain = Zone).
+      # mberger-Webs im agentlab (lab/modules/user-web.nix), davor oauth2-proxy (Client web-mberger).
       mbergerWebHosts = [ "hermes.mberger.lab.mauritiusberger.de" ];
       webMbergerSecretFile = ../secrets/web-mberger-oidc-secret.age;
 
@@ -168,36 +134,31 @@
         }
       '';
 
-      # Schema von kanidm-provision (github.com/oddlama/kanidm-provision#json-schema).
-      # Schlüssel MÜSSEN kleingeschrieben sein. `members` wird hier explizit geführt —
-      # das NixOS-Modul leitet es aus persons.*.groups ab, hier gibt es kein Modul.
-      # EINZIGE Quelle für die Zuordnung Person → Gruppen. `groups.*.members` wird daraus
-      # berechnet, weil kanidm-provision 1.3.0 ein `groups`-Feld an einer Person STILL
-      # IGNORIERT (Person-Struct hat es nicht, kein deny_unknown_fields) — beides
-      # getrennt zu pflegen wäre eine Drift-Falle ohne Fehlermeldung. Das NixOS-Modul
-      # macht es genauso (`config.members` aus `cfg.provision.persons`).
+      # EINZIGE Quelle für Person → Gruppen; `groups.*.members` wird daraus berechnet, weil
+      # kanidm-provision ein `groups`-Feld an einer Person STILL ignoriert.
+      # Schema: kanidm-provision, Schlüssel MÜSSEN kleingeschrieben sein.
       personGroups = {
         mberger = [
           "openwebui-admins"
-          # Status-Seite (modules/gatus.nix). Bewusst nur mberger: die Seite
-          # zeigt jeden Dienst und jeden Ausfall, das ist Betriebs- und keine
-          # Nutzersicht. Max dazunehmen ist eine Zeile, wenn er sie braucht.
+          # Status-Seite: bewusst nur mberger (Betriebs-, keine Nutzersicht).
           "gatus-users"
-          # Eigene Webs im agentlab (oauth2-proxy + Hermes-Dashboard, siehe mbergerWebHosts).
           "web-mberger-users"
-          # Home Assistant auf dem NAS (nix-config homelab/modules/features/
-          # nas-home-assistant.nix). admins = HA-Adminrechte; der HA-Besitzer
-          # ist mberger und wird beim ersten Login verknuepft.
+          # Home Assistant (NAS): admins = HA-Adminrechte; der HA-Besitzer mberger wird
+          # beim ersten Login verknuepft.
           "homeassistant-users"
           "homeassistant-admins"
+          # Tidy (modules/tidy.nix): welche Bestände jemand sieht, regelt die App-Config.
+          "tidy-users"
           # BrickLink-Dashboard (bricklink-data, nur im netbird-Mesh über den NAS).
           "bricklink-users"
+          # Statistik von alibaba-dresden.de (Dashboard stats.alibaba-dresden.de bei KCS, PHP).
+          "alibaba-statistik-users"
         ];
         mschuett = [
           "openwebui-users"
-          # Eingeschränkte Modell-Auswahl. Welche Modelle das sind, steht in
-          # modules/openwebui.nix (modelGrants) — hier steht nur, WER dazugehört.
+          # Welche Modelle: modules/openwebui.nix (modelGrants); hier nur, WER dazugehört.
           "openwebui-limited"
+          "tidy-users"
         ];
       };
 
@@ -209,7 +170,9 @@
         "web-mberger-users"
         "homeassistant-users"
         "homeassistant-admins"
+        "tidy-users"
         "bricklink-users"
+        "alibaba-statistik-users"
       ];
 
       membersOf = group: lib.attrNames (lib.filterAttrs (_: groups: lib.elem group groups) personGroups);
@@ -235,27 +198,16 @@
           originUrl = "https://status.mauritiusberger.de/authorization-code/callback";
           originLanding = "https://status.mauritiusberger.de/";
           preferShortUsername = true;
-          # Dieselbe agenix-Datei, die auch das Secret in Namespace `monitoring`
-          # speist — hier über eine zweite Kopie in `chat`, weil k8s-Secrets
-          # namespace-gebunden sind und kanidm in `chat` läuft, Gatus aber nicht.
-          # Gerendert von systemd `gatus-secrets` (modules/gatus.nix).
+          # Zweite Kopie des gatus-Secrets in `chat` (k8s-Secrets sind namespace-gebunden),
+          # gerendert von systemd `gatus-secrets` (modules/gatus.nix).
           basicSecretFile = "/secrets-gatus/oidc-client-secret";
-          # Gatus fragt nur `openid` an und wertet allein das Subject aus.
           scopeMaps.gatus-users = [ "openid" ];
-          # Gatus 5.36 schickt KEIN PKCE (security/oidc.go: AuthCodeURL nur mit
-          # state + nonce, keine Option dafür), kanidm erzwingt es aber per
-          # Default → Login endet in „InvalidState“, im Log „No PKCE code
-          # challenge was provided with client in enforced PKCE mode“ (am
-          # 2026-09-29 live gesehen). Bewusst abgeschaltet (Entscheidung
-          # 2026-09-29, Alternativen waren Basic-Auth oder oauth2-proxy):
-          # gatus ist ein vertraulicher Client mit eigenem Secret, state und
-          # nonce prüft Gatus selbst. Zurücknehmen, sobald Gatus PKCE kann.
+          # Gatus schickt KEIN PKCE, kanidm erzwingt es (→ „InvalidState“). Vertretbar: vertraulicher
+          # Client mit eigenem Secret, state/nonce prüft Gatus. Zurücknehmen, sobald Gatus PKCE kann.
           allowInsecureClientDisablePkce = true;
         };
 
-        # oauth2-proxy vor allen mberger-Webs im agentlab. Vertraulicher Client; das Secret setzt
-        # kanidm-provision aus agenix (web-mberger-oidc-secret.age), derselbe Klartext liegt beim
-        # Konsumenten (nix-config/lab/secrets/). oauth2-proxy schickt PKCE (S256) → kein Opt-out nötig.
+        # Secret: web-mberger-oidc-secret.age — gleicher Klartext beim Konsumenten in nix-config/lab/secrets/.
         systems.oauth2.web-mberger = {
           displayName = "mberger-Webs (agentlab)";
           originUrl = map (h: "https://${h}/oauth2/callback") mbergerWebHosts;
@@ -268,6 +220,52 @@
             "email"
           ];
         };
+        # Home Assistant (nur im netbird-Mesh): öffentlicher PKCE-Client ohne Secret, wie
+        # hass-oidc-auth es für Kanidm empfiehlt — nichts zwischen netcup und NAS synchron zu halten.
+        systems.oauth2.homeassistant = {
+          displayName = "Home Assistant";
+          public = true;
+          originUrl = "https://ha.mauritiusberger.de/auth/oidc/callback";
+          originLanding = "https://ha.mauritiusberger.de/auth/oidc/welcome";
+          preferShortUsername = true;
+          scopeMaps.homeassistant-users = [
+            "openid"
+            "profile"
+            "email"
+            "groups"
+          ];
+        };
+
+        # Eigener OIDC-Login fürs Hermes-Dashboard (nicht nur am Proxy); öffentlicher PKCE-Client.
+        systems.oauth2.hermes-mberger = {
+          displayName = "Hermes (mberger)";
+          public = true;
+          originUrl = "https://hermes.mberger.lab.mauritiusberger.de/auth/callback";
+          originLanding = "https://hermes.mberger.lab.mauritiusberger.de/";
+          preferShortUsername = true;
+          scopeMaps.web-mberger-users = [
+            "openid"
+            "profile"
+            "email"
+          ];
+        };
+
+        # Tidy (modules/tidy.nix): oauth2-proxy davor, vertraulicher Client. Secret aus
+        # agenix (tidy-oidc-secret.age), von systemd `tidy-secrets` zusätzlich nach `chat`
+        # gerendert (k8s-Secrets sind namespace-gebunden).
+        systems.oauth2.tidy = {
+          displayName = "Tidy";
+          originUrl = "https://tidy.mauritiusberger.de/oauth2/callback";
+          originLanding = "https://tidy.mauritiusberger.de/";
+          preferShortUsername = true;
+          basicSecretFile = "/secrets-tidy/oidc-client-secret";
+          scopeMaps.tidy-users = [
+            "openid"
+            "profile"
+            "email"
+          ];
+        };
+
         # BrickLink-Dashboard (modules/bricklink-data/cluster.nix): oauth2-proxy auf dem NAS, nur im
         # netbird-Mesh erreichbar. Vertraulicher Client; Secret aus agenix (bricklink-oidc-secret.age,
         # gleicher Klartext in homelab/secrets/), von systemd `bricklink-data-secrets` nach `chat`.
@@ -284,36 +282,21 @@
           ];
         };
 
-        # Hermes-Dashboard (hinter oauth2-proxy): eigener OIDC-Login, damit das Dashboard nicht nur
-        # am Proxy hängt. Öffentlicher PKCE-Client — Hermes' self_hosted-Provider braucht kein Secret.
-        # Home Assistant auf dem NAS, erreichbar NUR im netbird-Mesh
-        # (ha.mauritiusberger.de -> 10.10.10.83). Oeffentlicher Client mit PKCE,
-        # kein Secret — so empfiehlt es hass-oidc-auth fuer Kanidm, und es gibt
-        # nichts, was zwischen netcup und NAS synchron gehalten werden muesste.
-        systems.oauth2.homeassistant = {
-          displayName = "Home Assistant";
+        # Statistik alibaba-dresden.de: Dashboard stats.alibaba-dresden.de läuft als PHP bei KCS (Quelle
+        # ~/projects/alibaba/website/src/php/puls). Öffentlicher PKCE-Client ohne Secret – so muss
+        # kein Geheimnis zum Webhoster. `neu.` ist die Testumgebung dort (Dashboard unter /stats/).
+        systems.oauth2.alibaba-statistik = {
+          displayName = "Ali Baba – Statistik";
           public = true;
-          originUrl = "https://ha.mauritiusberger.de/auth/oidc/callback";
-          originLanding = "https://ha.mauritiusberger.de/auth/oidc/welcome";
-          preferShortUsername = true;
-          scopeMaps.homeassistant-users = [
-            "openid"
-            "profile"
-            "email"
-            "groups"
+          originUrl = [
+            "https://stats.alibaba-dresden.de/"
+            "https://neu.alibaba-dresden.de/stats/"
           ];
-        };
-
-        systems.oauth2.hermes-mberger = {
-          displayName = "Hermes (mberger)";
-          public = true;
-          originUrl = "https://hermes.mberger.lab.mauritiusberger.de/auth/callback";
-          originLanding = "https://hermes.mberger.lab.mauritiusberger.de/";
+          originLanding = "https://stats.alibaba-dresden.de/";
           preferShortUsername = true;
-          scopeMaps.web-mberger-users = [
+          scopeMaps.alibaba-statistik-users = [
             "openid"
             "profile"
-            "email"
           ];
         };
 
@@ -336,13 +319,10 @@
           displayName = "Open WebUI";
           originUrl = "${chatOrigin}/oauth/oidc/callback";
           originLanding = "${chatOrigin}/";
-          # `name` statt `spn` im preferred_username-Claim → die OpenWebUI-Konten heißen
-          # "mberger", nicht "mberger@idm.mauritiusberger.de".
+          # `name` statt `spn`: die OpenWebUI-Konten heißen "mberger", nicht "mberger@idm…".
           preferShortUsername = true;
-          # Das Secret kommt aus agenix (openwebui-oidc-secret.age) und wird von
-          # kanidm-provision in kanidm GESETZT — dieselbe Datei speist über
-          # modules/openwebui.nix auch OAUTH_CLIENT_SECRET. Eine Quelle, zwei Konsumenten,
-          # kein Auslese-Schritt und kein Drift bei einem kanidm-Neuaufbau.
+          # Secret aus agenix, von kanidm-provision GESETZT; dieselbe Datei speist
+          # OAUTH_CLIENT_SECRET in modules/openwebui.nix.
           basicSecretFile = "/secrets/oidc-client-secret";
           scopeMaps = {
             openwebui-admins = [
@@ -358,9 +338,8 @@
               "groups"
             ];
           };
-          # Eigener Claim statt des eingebauten `groups`-Claims: der liefert volle SPNs
-          # (openwebui-admins@idm.mauritiusberger.de), OAUTH_ADMIN_ROLES müsste dann auf
-          # Domain-Suffixe matchen.
+          # Eigener Claim: der eingebaute `groups`-Claim liefert volle SPNs (…@idm…), auf die
+          # OAUTH_ADMIN_ROLES nicht matcht.
           claimMaps.owui_roles = {
             joinType = "array";
             valuesByGroup = {
@@ -372,15 +351,8 @@
         };
       };
 
-      # ⚠️ Dieser Container darf bei einem Fehler NICHT sterben. Kein Container im Pod hat
-      # eine readinessProbe, Pod-Ready heißt also „alle Container laufen": ein
-      # CrashLoopBackOff hier nimmt dem `kanidm`-Service seinen einzigen Endpoint und legt
-      # den ganzen IdP (und damit jeden open-webui-Login) still, obwohl kanidmd und nginx
-      # gesund sind. Fehler also laut ins Log, aber am Leben bleiben.
-      #
-      # Portiert aus nixos/modules/services/security/kanidm.nix (`postStartScript`); läuft
-      # bei jedem Pod-Start und ist idempotent — kanidm-provision räumt aus der Config
-      # entfernte Entities über seine Tracking-Gruppe selbst weg.
+      # ⚠️ Dieser Container darf bei einem Fehler NICHT sterben: ohne readinessProbe heißt
+      # Pod-Ready „alle Container laufen" — ein CrashLoop legt den ganzen IdP still.
       provisionScript = ''
         provision() {
           set -euo pipefail
@@ -422,9 +394,8 @@
     {
       age.secrets.web-mberger-oidc-secret.file = webMbergerSecretFile;
 
-      # chat/web-mberger-oidc aus agenix (Muster wie gatus-secrets). Muss VOR dem kanidm-Pod da
-      # sein, sonst hängt dessen Secret-Volume; Änderung → Pod neu, damit kanidm-provision den
-      # neuen Wert setzt.
+      # Muss VOR dem kanidm-Pod da sein, sonst hängt dessen Secret-Volume; Änderung → Pod neu,
+      # damit kanidm-provision den neuen Wert setzt.
       systemd.services.web-mberger-oidc-secret = lib.mkIf (config.services.k3s.role == "server") {
         description = "chat/web-mberger-oidc aus agenix rendern";
         after = [ "k3s.service" ];
@@ -480,7 +451,6 @@
               name = "kanidm-data";
               namespace = "chat";
             };
-            # local-path ist Default-StorageClass → kein storageClassName nötig.
             spec = {
               accessModes = [ "ReadWriteOnce" ];
               resources.requests.storage = "2Gi";
@@ -495,19 +465,15 @@
             };
             spec = {
               replicas = 1;
-              # Recreate, nicht RollingUpdate: EINE RWO-PVC. Ein zweiter Writer würde die
-              # sqlite-DB gefährden und der Rollout deadlockte am Volume.
+              # Recreate: EINE RWO-PVC (DB); RollingUpdate deadlockte am Volume.
               strategy.type = "Recreate";
               selector.matchLabels.app = "kanidm";
               template = {
                 metadata = {
                   labels.app = "kanidm";
-                  # kanidm-provision setzt das OAuth2-Basic-Secret beim POD-START, kanidmd
-                  # liest server.toml beim Start. Ohne diese zwei Annotationen bliebe der Pod
-                  # nach einer Änderung stehen: neue Person, neues scopeMap, neues Secret —
-                  # ConfigMap aktualisiert, aber nichts davon wirkt, und nichts meldet es.
-                  # `hashFile` hasht den INHALT der age-Datei, nicht ihren Store-Pfad (der
-                  # hängt am ganzen nix-config-Baum und triggerte bei jeder fremden Änderung).
+                  # kanidmd und kanidm-provision lesen nur beim Pod-Start — ohne diese Annotationen
+                  # wirkt eine Änderung lautlos nicht. `hashFile` hasht den INHALT (Store-Pfad
+                  # hinge am ganzen nix-config-Baum).
                   annotations = {
                     "checksum/oidc-secret" = builtins.hashFile "sha256" ../secrets/openwebui-oidc-secret.age;
                     "checksum/config" = builtins.hashString "sha256" (
@@ -542,8 +508,6 @@
                       configMap.name = "kanidm-config";
                     }
                     {
-                      # Client-Secret von web-mberger (oauth2-proxy im agentlab), gerendert von
-                      # systemd `web-mberger-oidc-secret` unten.
                       name = "web-mberger-oidc-secret";
                       secret = {
                         secretName = "web-mberger-oidc";
@@ -556,7 +520,7 @@
                       };
                     }
                     {
-                      # Gerendert von modules/bricklink-data/cluster.nix; optional, bis der Dienst läuft.
+                      # Gerendert von modules/bricklink-data/cluster.nix; optional wie tidy-oidc.
                       name = "bricklink-oidc-secret";
                       secret = {
                         secretName = "bricklink-oidc";
@@ -570,8 +534,21 @@
                       };
                     }
                     {
-                      # Client-Secret des gatus-OAuth2-Clients. Eigenes Secret,
-                      # eigener Mount — gerendert von modules/gatus.nix.
+                      # Gerendert von modules/tidy.nix. optional: fehlt es (Erst-Deploy,
+                      # Modul entfernt), startet der IdP trotzdem — nur der Client bleibt ohne Secret.
+                      name = "tidy-oidc-secret";
+                      secret = {
+                        secretName = "tidy-oidc";
+                        optional = true;
+                        items = [
+                          {
+                            key = "oidc-client-secret";
+                            path = "oidc-client-secret";
+                          }
+                        ];
+                      };
+                    }
+                    {
                       name = "gatus-oidc-secret";
                       secret = {
                         secretName = "gatus-oidc";
@@ -600,17 +577,8 @@
                   ];
                   initContainers = [
                     {
-                      # kanidm meldet beim Start „WARNING: index OAuth2ConsentScopeMap
-                      # Equality was not found. YOU MUST REINDEX YOUR DATABASE" — mit der
-                      # Folge, dass /ui/apps mit 500 (ResourceLimit, „filter (search) is
-                      # fully unindexed") antwortet: die Apps-Seite des IdP war damit tot,
-                      # während der OIDC-Flow selbst lief. Am 2026-08-26 so beobachtet.
-                      #
-                      # `database reindex` ist ausdrücklich OFFLINE, deshalb als
-                      # initContainer: hier läuft kanidmd noch nicht, der DB-Lock ist frei.
-                      # Idempotent und auf einer kleinen DB in Sekunden durch — damit heilt
-                      # sich ein fehlender Index bei jedem Pod-Start selbst, statt einen
-                      # manuellen Eingriff zu brauchen.
+                      # Ein fehlender Index (z. B. OAuth2ConsentScopeMap) macht /ui/apps zur 500.
+                      # `database reindex` geht nur OFFLINE, daher als initContainer; idempotent.
                       name = "db-reindex";
                       image = img.image;
                       imagePullPolicy = "IfNotPresent";
@@ -639,9 +607,7 @@
                     {
                       name = "tls-init";
                       image = img.image;
-                      # IfNotPresent, NICHT Never: der nix-snapshotter klinkt sich in den
-                      # PULL ein und löst den nix:0-Ref dabei aus dem Store auf. Mit
-                      # "Never" lehnt der kubelet vorher ab (ErrImageNeverPull).
+                      # IfNotPresent, NICHT Never (ErrImageNeverPull, s. modules/steinaberfeinde.nix).
                       imagePullPolicy = "IfNotPresent";
                       command = [
                         "/bin/bash"
@@ -702,8 +668,7 @@
                       resources = {
                         requests = {
                           cpu = "50m";
-                          # Gemessen 2026-08-26: 30Mi im Betrieb. Requests knapp halten,
-                          # damit die Limit-Summe auf dem 7,7-GiB-Node nicht gegen 100% läuft.
+                          # Knapp (Betrieb ~30Mi), damit die Limit-Summe des Nodes nicht gegen 100 % läuft.
                           memory = "96Mi";
                         };
                         limits.memory = "384Mi";
@@ -717,9 +682,7 @@
                         "/bin/nginx"
                         "-c"
                         "/config/nginx.conf"
-                        # -e vor dem Config-Parsing: sonst versucht nginx zuerst seinen
-                        # einkompilierten Default /var/log/nginx/error.log und meldet
-                        # „could not open error log file" (harmlos, aber Rauschen).
+                        # -e vor dem Config-Parsing, sonst Rauschen „could not open error log file".
                         "-e"
                         "/dev/stderr"
                         "-g"
@@ -772,6 +735,11 @@
                           readOnly = true;
                         }
                         {
+                          name = "tidy-oidc-secret";
+                          mountPath = "/secrets-tidy";
+                          readOnly = true;
+                        }
+                        {
                           name = "bricklink-oidc-secret";
                           mountPath = "/secrets-bricklink";
                           readOnly = true;
@@ -781,10 +749,8 @@
                           mountPath = "/secrets";
                           readOnly = true;
                         }
-                        # /tls read-only: für interaktive kanidm-CLI-Aufrufe im Pod
-                        # (Credential-Reset-Token). Achtung: das Self-Signed ist sein eigener
-                        # Issuer, rustls lehnt es als `-C`-CA mit „CaUsedAsEndEntity" ab →
-                        # stattdessen `--accept-invalid-certs`.
+                        # /tls für interaktive kanidm-CLI-Aufrufe (Credential-Reset-Token); rustls lehnt
+                        # das Self-Signed als `-C`-CA ab → `--accept-invalid-certs` nehmen.
                         {
                           name = "tls";
                           mountPath = "/tls";
@@ -834,12 +800,8 @@
               namespace = "chat";
             };
             spec = {
-              # Cross-Namespace-parentRef ist erlaubt, weil der Listener
-              # allowedRoutes.namespaces.from: All führt. Ein ReferenceGrant wäre nur für
-              # cross-namespace BACKENDrefs nötig — das Backend liegt hier daneben.
-              # sectionName: NUR an den HTTPS-Listener. Ohne das hängt die Route auch am
-              # hostname-losen `http`-Listener und der IdP wäre zusätzlich per Plaintext
-              # erreichbar — für einen Identity Provider inakzeptabel.
+              # Cross-Namespace-parentRef geht ohne ReferenceGrant (Listener: from: All).
+              # sectionName: NUR HTTPS — sonst wäre der IdP auch per Plaintext erreichbar.
               parentRefs = [
                 {
                   name = "main";
@@ -862,9 +824,7 @@
             };
           }
           {
-            # :80 → 301 auf HTTPS. Kollidiert NICHT mit dem ACME-HTTP-01-Solver: dessen
-            # HTTPRoute matcht den exakten Pfad /.well-known/acme-challenge/<token> und
-            # gewinnt damit die Gateway-API-Präzedenz gegen dieses Prefix-`/`.
+            # :80 → 301 auf HTTPS; kollidiert NICHT mit dem ACME-Solver (s. modules/openwebui.nix).
             apiVersion = "gateway.networking.k8s.io/v1";
             kind = "HTTPRoute";
             metadata = {

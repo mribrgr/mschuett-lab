@@ -69,12 +69,15 @@ def _nodes(raw: bytes, tag: str) -> Iterator[ET.Element]:
 
 
 def us_date(value: str | None) -> str | None:
-    """BrickLinks MM/DD/YYYY in ISO. Ungültiges bleibt unverändert."""
+    """BrickLinks MM/DD/YYYY in ISO. Ungültiges bleibt unverändert.
+
+    Der Export hängt teils die Uhrzeit an ("9/28/2026 4:36:00 AM") — nur der Datumsteil zählt."""
     if not value:
         return None
+    day = value.strip().split(" ", 1)[0]
     for fmt in ("%m/%d/%Y", "%m/%d/%y"):
         try:
-            return datetime.strptime(value.strip(), fmt).date().isoformat()
+            return datetime.strptime(day, fmt).date().isoformat()
         except ValueError:
             continue
     return value

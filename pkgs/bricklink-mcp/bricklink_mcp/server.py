@@ -42,12 +42,16 @@ from fastmcp.server.dependencies import get_http_headers
 
 from . import exports, links, mailbox
 from .catalog import Catalog
+from .central_quota import CentralQuota
 from .config import USER_EMAIL_HEADER, USER_NAME_HEADER, Config, Store
 from .guards import NotAllowed, check_seller, check_transition
 from .mailbox import Mailbox, MailboxError
 from .state import Quota, State
 from .store import BrickLinkError, StoreApi
 from .web import WebSession, WebSessionError
+from .insights import db as insights_db
+from .insights import tools as insights_tools
+from .insights.sync import Collector
 
 log = logging.getLogger("bricklink-mcp")
 
@@ -62,6 +66,16 @@ web = WebSession(cfg, context="Katalog-Export")
 # Eine API-Instanz pro Shop. Bewusst vorab angelegt: so scheitert ein Tippfehler im
 # Store-Namen sofort und nicht erst beim HTTP-Call.
 apis: dict[str, StoreApi] = {s.slug: StoreApi(cfg, state, s) for s in cfg.stores}
+
+# Zentrales Kontingent (bricklink-data), sobald BRICKLINK_QUOTA_URL gesetzt ist; sonst lokal.
+central_quota = CentralQuota(
+    os.environ.get("BRICKLINK_QUOTA_URL", ""),
+    state,
+    emergency_budget=int(os.environ.get("BRICKLINK_QUOTA_EMERGENCY", "100")),
+)
+if central_quota.enabled:
+    for _api in apis.values():
+        _api.quota_acquire = central_quota.acquire
 
 # Eine WEB-Session pro Shop. Das Web-Token ist KONTOGEBUNDEN: mit dem Token von Konto
 # A liefern die Exporte die Daten von Shop A, unabhängig davon, welcher Store angefragt
@@ -122,7 +136,15 @@ mcp = FastMCP(
         "\n"
         "Jeder BrickLink-Aufruf zählt gegen ein Tagesbudget PRO SHOP — api_quota zeigt "
         "den Stand. Für Teilesuche nach Namen catalog_search benutzen: der läuft gegen "
-        "einen lokalen Index, kostet kein Budget und ist shop-unabhängig."
+        "einen lokalen Index, kostet kein Budget und ist shop-unabhängig.\n"
+        "\n"
+        "AUSWERTUNGEN („was verkauft sich am besten“, Top 10, was nachkaufen, Ladenhüter, "
+        "Trends, wie läuft Teil X, lohnt sich Set Y zum Ausschlachten): IMMER zuerst die "
+        "Insights-Tools — sales_top, insights_signals, item_insights, sales_trends, "
+        "sales_overview, partout_check. Sie lesen eine lokale Datenbank (eigene Bestellungen, "
+        "Lager, Marktdaten), sind schnell und kosten kein Kontingent. Score 0–100: ≥65 läuft "
+        "gut, 40–64 mittel, <40 schwach. Rohe Bestelllisten (orders_export) nur, wenn der "
+        "Nutzer wirklich einzelne Bestellungen sehen will."
     ),
     auth=auth,
 )
@@ -1611,6 +1633,72 @@ def catalog_refresh() -> dict[str, Any]:
     return _wrap(catalog.refresh, web)
 
 
+# ── Insights (Verkaufs-/Marktkennzahlen pro Teil) ───────────────────────────
+# Sammler im MCP-Prozess (nur der hat Credentials und das Kontingent); die
+# Erweiterungs-API läuft als eigener Container ohne Credentials (insights/api.py).
+INSIGHTS_PATH = insights_db.default_path(cfg.data_dir)
+collector = Collector(
+    INSIGHTS_PATH,
+    apis,
+    webs,
+    crawl_budget=int(os.environ.get("INSIGHTS_CRAWL_BUDGET", "150")),
+    ondemand_budget=int(os.environ.get("INSIGHTS_ONDEMAND_BUDGET", "500")),
+    quota_reserve=int(os.environ.get("INSIGHTS_QUOTA_RESERVE", "300")),
+    usage=state.usage,
+    catalog_path=os.path.join(cfg.data_dir, "catalog.db"),
+    # Markt-Feed von bricklink-data (Massen-Crawl mit eigenem Budget); leer = nur eigene Abrufe.
+    feed_url=os.environ.get("INSIGHTS_MARKET_FEED_URL"),
+    # Gesetzt = Bestellungen/Inventar/On-Demand-Markt über bricklink-data (ein Kontingent).
+    data_url=os.environ.get("INSIGHTS_DATA_URL"),
+)
+insights_fns = insights_tools.register(
+    mcp,
+    db_path=INSIGHTS_PATH,
+    collector=collector,
+    resolve=_resolve,
+    stamp=_stamp,
+    catalog=catalog,
+    wrap=_wrap,
+)
+
+
+def _insights_export(slug: str):
+    """Web-Exporte für den Sammler: (Bestellungen, Inventar-Lots) oder None ohne Web-Token.
+
+    Beim ersten Mal die komplette Bestellhistorie jahresweise (dafür ist der Export da:
+    ein Request pro Jahr statt einer pro Bestellung), danach nur die letzten 60 Tage.
+    """
+    session = webs[slug]
+    if not session.configured:
+        return None
+    session.verify_account(apis[slug].store.username)
+    idb = insights_db.connect(INSIGHTS_PATH)
+    try:
+        backfilled = insights_db.meta_get(idb, f"export_backfill:{slug}")
+    finally:
+        idb.close()
+    today = datetime.now(timezone.utc).date()
+    orders: list[dict[str, Any]] = []
+    if not backfilled:
+        for year in range(2012, today.year + 1):
+            raw = session.orders_xml(
+                from_date=datetime(year, 1, 1).date(),
+                to_date=min(datetime(year, 12, 31).date(), today),
+            )
+            orders.extend(exports.parse_orders(raw))
+        idb = insights_db.connect(INSIGHTS_PATH)
+        try:
+            with insights_db.tx(idb):
+                insights_db.meta_set(idb, f"export_backfill:{slug}", str(int(time.time())))
+        finally:
+            idb.close()
+    else:
+        raw = session.orders_xml(from_date=today - timedelta(days=60), to_date=today)
+        orders = exports.parse_orders(raw)
+    lots = exports.parse_inventory(session.inventory_xml())
+    return orders, lots
+
+
 @mcp.custom_route("/health", methods=["GET"])
 async def health(_request):  # noqa: ANN001 - Starlette-Request
     from starlette.responses import JSONResponse
@@ -1671,6 +1759,14 @@ def main() -> None:
         except OSError as exc:
             log.warning("Verzeichnis %s nicht anlegbar: %s", path, exc)
     threading.Thread(target=_refresher, name="catalog-refresh", daemon=True).start()
+    if os.environ.get("INSIGHTS_ENABLED", "1") != "0":
+        threading.Thread(
+            target=collector.run_forever,
+            # Mit bricklink-data liefert der die Web-Exporte (alle 30 Min) — hier kein zweiter Abruf.
+            args=(None if collector.data_url else _insights_export,),
+            name="insights",
+            daemon=True,
+        ).start()
     mcp.run(transport="http", host=cfg.host, port=cfg.port, path=cfg.path)
 
 

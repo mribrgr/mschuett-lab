@@ -1,0 +1,21 @@
+body { font: 13px/1.4 system-ui, -apple-system, "Segoe UI", Roboto, sans-serif; width: 380px; margin: 0; padding: 10px 12px; color: #1d2733; }
+header { display: flex; justify-content: space-between; align-items: baseline; margin-bottom: 6px; }
+header b { color: #2c6ea5; font-size: 14px; }
+.muted { color: #6b7785; font-size: 11px; }
+.status { font-size: 11px; color: #6b7785; margin-bottom: 6px; }
+.status.err { color: #b3261e; font-size: 12px; }
+nav { display: flex; gap: 4px; margin-bottom: 6px; }
+nav button { flex: 1; border: 1px solid #cfd8e3; background: #f4f7fb; border-radius: 5px; padding: 4px 2px; cursor: pointer; font-size: 12px; }
+nav button.active { background: #2c6ea5; color: #fff; border-color: #2c6ea5; }
+.controls { display: flex; gap: 6px; margin-bottom: 6px; }
+.controls select { flex: 1; }
+.list { margin: 0; padding-left: 22px; max-height: 360px; overflow: auto; }
+.list li { margin: 2px 0; }
+.list a { color: #1d2733; text-decoration: none; }
+.list a:hover { text-decoration: underline; }
+.pill { display: inline-block; min-width: 22px; text-align: center; border-radius: 8px; color: #fff; font-weight: 700; font-size: 11px; padding: 0 4px; margin-right: 4px; background: #9aa3ad; }
+.pill.high { background: #1e8e3e; } .pill.mid { background: #e0a100; } .pill.low { background: #c5221f; }
+.val { float: right; font-weight: 600; margin-left: 6px; }
+details { margin-top: 8px; border-top: 1px solid #e3e8ee; padding-top: 6px; }
+label { display: block; margin: 4px 0; font-size: 12px; }
+label input, label select { width: 100%; box-sizing: border-box; }

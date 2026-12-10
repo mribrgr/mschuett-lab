@@ -595,6 +595,10 @@ def test_export_parsers():
     assert len(lots) == 3
     assert lots[0]["date_added"] == "2022-10-25" and lots[0]["date_last_sold"] == "2026-01-02"
     assert lots[1]["date_last_sold"] is None, "nie verkauft -> None"
+    # Der echte Export hängt die Uhrzeit an ("9/28/2026 4:36:00 AM") — nur das Datum zählt
+    assert exports.us_date("9/28/2026 4:36:00 AM") == "2026-09-28"
+    assert exports.us_date("11/20/2026 11:05:00 PM") == "2026-11-20"
+    assert exports.us_date("kaputt") == "kaputt"
 
     stats = exports.inventory_stats(lots)
     assert stats["lots"] == 3 and stats["quantity"] == 14

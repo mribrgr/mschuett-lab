@@ -1,0 +1,52 @@
+<!doctype html>
+<html lang="de">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<meta name="color-scheme" content="light dark">
+<meta name="theme-color" content="#FFFFFF" media="(prefers-color-scheme: light)">
+<meta name="theme-color" content="#000000" media="(prefers-color-scheme: dark)">
+<meta name="robots" content="noindex, nofollow">
+<meta name="apple-mobile-web-app-capable" content="yes">
+<meta name="mobile-web-app-capable" content="yes">
+<meta name="apple-mobile-web-app-status-bar-style" content="default">
+<meta name="apple-mobile-web-app-title" content="Tidy">
+<title>Tidy</title>
+<link rel="icon" href="/icon.svg" type="image/svg+xml">
+<link rel="apple-touch-icon" href="/apple-touch-icon.png">
+<link rel="manifest" href="/manifest.webmanifest" crossorigin="use-credentials">
+<link rel="stylesheet" href="/app.css">
+<link rel="stylesheet" href="/finder.css">
+<link rel="stylesheet" href="/places.css">
+<script type="module" src="/js/app.js"></script>
+</head>
+<body>
+<div id="aurora" aria-hidden="true"><i class="au au1"></i><i class="au au2"></i><i class="au au3"></i><i class="au au4"></i><i class="flood"></i></div>
+<a class="skip" href="#main">Zum Inhalt springen</a>
+<div id="app" class="app">
+  <header class="top" id="top">
+    <div class="top-in">
+      <div class="story" id="story" aria-hidden="true" hidden></div>
+      <div class="top-row">
+        <div class="coll" id="coll"></div>
+        <div class="top-actions">
+          <button type="button" class="gbtn" id="undo" disabled aria-label="Rückgängig"></button>
+          <button type="button" class="ringbtn" id="rings" hidden aria-label="Zuhause öffnen"></button>
+        </div>
+      </div>
+    </div>
+  </header>
+  <main id="main" class="main" tabindex="-1">
+    <div class="boot" id="boot">
+      <div class="boot-mark" aria-hidden="true"></div>
+      <p><b>Tidy</b> · einen Moment …</p>
+    </div>
+  </main>
+  <nav class="tabs" id="tabs" aria-label="Bereiche"></nav>
+</div>
+<div id="layer"></div>
+<div class="toasts" id="toasts"></div>
+<div class="sr-only" id="live" aria-live="polite" aria-atomic="true"></div>
+<noscript><p class="noscript">Tidy braucht JavaScript.</p></noscript>
+</body>
+</html>

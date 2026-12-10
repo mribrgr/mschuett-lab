@@ -1,15 +1,16 @@
-"""Händler-Sync: die Stückzahl jedes offenen BrickLink-Shops, alle 15 Minuten über alle Länder.
+"""Händler-Sync: die Stückzahl jedes offenen BrickLink-Shops — im eigenen Land so oft es geht,
+überall sonst mindestens stündlich.
 
 Quelle ist BrickLinks Shopverzeichnis — eine Seite je Land (`browseStores.asp`) mit jedem offenen
 Shop und seiner Stückzahl, dazu einmal am Tag die Länderliste (`browse.asp`). Kein API-Key, keine
-Shopseiten (die stehen hinter einer Bot-Prüfung, und die umgehen wir nicht). Mit dem
-BrickLink-Support abgesprochen: höchstens 100 MB Netz am Tag (2026-12-02, Mauritius).
+Shopseiten (die stehen hinter einer Bot-Prüfung, und die umgehen wir nicht). Kein Tagesbudget mehr:
+das Volumen klärt Mauritius selbst mit dem BrickLink-Support (2026-12-04); gezählt wird weiter.
 
 Abgerufen wird NICHT von hier: dieser Dienst spricht von netcup aus mit der Store API, und
 BrickLinks Schutz würde beides über dieselbe IP zusammenwerfen. Ein schlanker Abrufer auf dem NAS
 (homelab nas-bricklink, eigene IP) fragt `GET /api/sellers/next`, holt genau diese Seite und
 reicht die Antwort unverändert (gzip) über `POST /api/sellers/ingest` zurück. Alles Denken —
-was wann fällig ist, Byte-Budget, Rückzug bei Bot-Prüfung, Auswerten — passiert hier.
+was wann fällig ist, Takt, Rückzug bei Bot-Prüfung, Auswerten — passiert hier.
 
 Gespeichert werden Änderungen: je Shop, wann (Fenster t0 → t1 zwischen zwei Abrufen) sich seine
 Stückzahl von → nach geändert hat. Zuerst in SQLite (Puffer), stündlich als Parquet in den Lake
@@ -78,9 +79,17 @@ def parse_country(text: str) -> tuple[int | None, list[tuple[str, str, int]]]:
     return (_n(m.group(1)) if m else None), list(stores.values())
 
 
+def verdict(status: int, text: str) -> str | None:
+    """None = Inhalt. "bot" = BrickLinks Bot-Prüfung (405, Human Verification, AWS-WAF-Seite): der Takt
+    dieses Ausgangs war zu schnell. "other" = Umleitung oder Fehler (302, 5xx …): kein Ratenlimit —
+    am 03. und 04.12. kam um ~06:50 UTC auf allen IPs zugleich ein 302 —, also kurz warten, Takt bleibt."""
+    if status == 405 or "Human Verification" in text or "awsWafCookieDomainList" in text:
+        return "bot"
+    return None if status == 200 else "other"
+
+
 def challenged(status: int, text: str) -> bool:
-    """Bot-Prüfung, Umleitung oder Fehler statt Inhalt: nicht weitermachen, zurückziehen."""
-    return status != 200 or "Human Verification" in text or "awsWafCookieDomainList" in text
+    return verdict(status, text) is not None
 
 
 def _text(body: bytes) -> str:
@@ -143,37 +152,38 @@ def heartbeat(ctx: Context, agent: str, version: str | None) -> None:
 
 
 def _live_agents(ctx: Context, now: float) -> list[str]:
-    """Abrufer, die sich in den letzten 10 min gemeldet haben — auf sie verteilt sich der Takt."""
-    return sorted(a for a, v in (ctx.state.get("sellers:agents") or {}).items() if now - v.get("at", 0) < 600) or [AGENT]
+    """Abrufer, auf die sich der Takt verteilt: in den letzten 10 min gemeldet, nicht im Rückzug und in
+    den letzten 10 min nicht ohne Verbindung (ein Ausgang, dessen Tunnel nicht steht — etwa das Lab nach
+    einer Spot-Verdrängung —, zählt nicht als Kapazität)."""
+    alive = sorted(a for a, v in (ctx.state.get("sellers:agents") or {}).items() if now - v.get("at", 0) < 600)
+    offline = ctx.state.get("sellers:offline") or {}
+    good = [a for a in alive if now - offline.get(a, 0) > 600 and (ctx.state.get(_key("pause", a)) or {}).get("until", 0) <= now]
+    return good or alive or [AGENT]
 
 
 @_serial
 def next_path(ctx: Context, now: float | None = None, agent: str = AGENT) -> dict[str, Any]:
     """Was der Abrufer als Nächstes holen soll — oder wie lange er warten soll und warum.
 
-    Takt: gelernt (`_pace`). BrickLinks Bot-Prüfung (HTTP 405) kam am 2026-12-02 nach ~15 Seiten
-    in wenigen Minuten — im Pulk (3 s) wie verteilt (16 s). Also wird der Abstand nach jeder Prüfung
-    größer und nach ruhigen Phasen wieder kleiner, nie kleiner als nötig (alle Länder im Intervall).
-    Reicht der Takt nicht für alle, kommt das eigene Land (shop_country) zuerst: dort laufen die
-    eigenen Bestellungen, dort zählt das 15-Minuten-Raster am meisten; die übrigen strecken sich.
+    Takt: gelernt je Ausgang (`_pace`), Ziel je Land aus `intervals` — das eigene Land (shop_country)
+    vor allen anderen: dort laufen die eigenen Bestellungen, jedes kürzere Fenster macht die Zuordnung
+    eindeutiger.
 
-    Mehrere Abrufer (je eigene IP: NAS direkt, NAS über den Router bei Max) teilen sich die Länder:
-    wer fragt, bekommt das fälligste noch nicht vergebene. Takt und Rückzug gelten je Abrufer."""
+    Mehrere Abrufer (je eigene IP: NAS direkt, über den Router bei Max, über das Agent-Lab) teilen sich
+    die Länder: wer fragt, bekommt das fälligste noch nicht vergebene. Takt und Rückzug gelten je Abrufer."""
     s = ctx.settings
     now = now or time.time()
-    interval = s.sellers_interval_minutes * 60
+    interval = s.sellers_rest_minutes * 60
     countries = ctx.state.get("sellers:countries") or {}
     active = [c for c, v in countries.items() if v.get("stores")]
-    base = {"pace": round(_pace(ctx, len(active), agent=agent, now=now)["seconds"], 1), "host": "https://www.bricklink.com"}
+    base = {"pace": round(_pace(ctx, agent=agent, now=now)["seconds"], 1), "host": "https://www.bricklink.com"}
     if not s.sellers_enabled:
         return {**base, "path": None, "wait": interval, "reason": "aus"}
     pause = ctx.state.get(_key("pause", agent)) or {}
     if pause.get("until", 0) > now:
         return {**base, "path": None, "wait": round(pause["until"] - now),
                 "reason": f"Rückzug bis {datetime.fromtimestamp(pause['until'], timezone.utc):%H:%M} UTC: {pause.get('reason')}"}
-    used = traffic(ctx, now)["bytes"]
     last = ctx.state.get("sellers:last") or {}
-    sizes = ctx.state.get("sellers:sizes") or {}
     lease = {k: v for k, v in (ctx.state.get("sellers:lease") or {}).items() if v[1] > now and v[0] != agent}
     targets = intervals(ctx, now)
     # Länderliste einmal am Tag (und vor allem anderen).
@@ -189,10 +199,6 @@ def next_path(ctx: Context, now: float | None = None, agent: str = AGENT) -> dic
         home = s.shop_country
         free_home = home in free and now - last.get(home, 0) >= targets.get(home, interval)
         path = COUNTRY.format(c=home if free_home else ratio[-1][1])
-    # Budget: was diese Seite zuletzt kostete (sonst eine großzügige Schätzung) muss noch hineinpassen.
-    if used + sizes.get(path, 200_000) + OVERHEAD > s.sellers_daily_bytes:
-        tomorrow = (datetime.fromtimestamp(now, timezone.utc).replace(hour=0, minute=0, second=0, microsecond=0).timestamp() + 86400)
-        return {**base, "path": None, "wait": round(tomorrow - now) + 60, "reason": f"Tagesbudget erreicht ({used / 1e6:.1f} MB)"}
     leases = {k: v for k, v in (ctx.state.get("sellers:lease") or {}).items() if v[1] > now}
     leases[path] = [agent, now + LEASE]
     ctx.state.set("sellers:lease", leases)
@@ -200,66 +206,108 @@ def next_path(ctx: Context, now: float | None = None, agent: str = AGENT) -> dic
 
 
 SAFETY = 1.5  # „eine Stufe drüber“: Abstand = Abstand der letzten Prüfung × 1,5
+# Die Grenzen 73,6 s und 110,5 s kamen von je einem HTTP 302 um ~06:50 UTC (03. und 04.12., auf beiden
+# IPs binnen Sekunden — ein Ereignis bei BrickLink, kein Ratenlimit). Letzte echte Bot-Prüfung (405):
+# bei 49,1 s Abstand; bei 73,6 s liefen beide IPs danach 13,6 h ohne Prüfung. Einmal darauf zurück.
+LIMIT_FIX = ("2026-12-04", 49.1)
 
 
 def intervals(ctx: Context, now: float | None = None) -> dict[str, float]:
-    """Ziel-Takt je Land (Sekunden). Wunsch: jedes Land alle `sellers_interval_minutes`. Reicht die
-    Kapazität nicht (BrickLinks Bot-Prüfung erlaubt je IP nur so viele Seiten, wie der gelernte
-    Abstand hergibt), wird sie aufgeteilt: das eigene Land behält den Wunsch-Takt, die übrigen
-    bekommen Abrufe im Verhältnis √(Shops) — große Märkte oft, Länder mit einem Shop selten.
-    Kapazität = Summe über die lebenden Abrufer (3600 / Abstand), mit 10 % Luft."""
+    """Ziel-Takt je Land (Sekunden). Kapazität = Summe über die liefernden Abrufer (3600 / Abstand),
+    mit 10 % Luft. Verteilt wird nach Vorrang (Mauritius, 2026-12-04: zuerst Deutschland, der Rest der
+    Welt reicht stündlich):
+      1. das eigene Land bis zum Grundtakt `sellers_interval_minutes`;
+      2. die übrigen Länder bis `sellers_rest_minutes` — reicht es nicht, nach √(Shops): große Märkte
+         oft, Länder mit einem Shop selten;
+      3. alles, was dann noch übrig ist, wieder ins eigene Land (nie öfter als `sellers_home_min_seconds`)."""
     s = ctx.settings
     now = now or time.time()
-    interval = s.sellers_interval_minutes * 60
     countries = {c: v["stores"] for c, v in (ctx.state.get("sellers:countries") or {}).items() if v.get("stores")}
     if not countries:
         return {}
-    agents = _live_agents(ctx, now)
-    cap = 0.9 * sum(3600.0 / _pace(ctx, len(countries), agent=a, now=now)["seconds"] for a in agents)  # Abrufe je Stunde
-    most = 3600.0 / interval  # mehr als der Wunsch-Takt bringt nichts
+    cap = 0.9 * sum(3600.0 / _pace(ctx, agent=a, now=now)["seconds"] for a in _live_agents(ctx, now))  # Abrufe je Stunde
+    rest_most = 60.0 / s.sellers_rest_minutes
     rate: dict[str, float] = {}
     home = s.shop_country
     if home in countries:
-        rate[home] = min(most, cap)
+        rate[home] = min(60.0 / s.sellers_interval_minutes, cap)
         cap -= rate[home]
-    rest = {c: n ** 0.5 for c, n in countries.items() if c not in rate}
-    while rest and cap > 1e-9:  # Wasserstand: wer den Wunsch-Takt erreicht, gibt den Überschuss weiter
+    rest = {c: n ** 0.5 for c, n in countries.items() if c != home}
+    while rest and cap > 1e-9:  # Wasserstand: wer den Ziel-Takt erreicht, gibt den Überschuss weiter
         total = sum(rest.values())
         share = {c: cap * w / total for c, w in rest.items()}
-        capped = {c for c, r in share.items() if r >= most}
+        capped = {c for c, r in share.items() if r >= rest_most}
         if not capped:
             rate.update(share)
+            cap = 0.0
             break
         for c in capped:
-            rate[c] = most
-            cap -= most
+            rate[c] = rest_most
+            cap -= rest_most
             del rest[c]
-    return {c: max(interval, 3600.0 / rate[c]) if rate.get(c) else 86400.0 for c in countries}
+    if home in countries and cap > 1e-9:
+        rate[home] = min(3600.0 / s.sellers_home_min_seconds, rate[home] + cap)
+    out = {}
+    for c in countries:
+        r = rate.get(c)
+        if not r:
+            out[c] = 86400.0
+        else:
+            out[c] = 3600.0 / r if c == home else max(s.sellers_rest_minutes * 60.0, 3600.0 / r)
+    return out
 
 
-def _pace(ctx: Context, countries: int, event: str | None = None, agent: str = AGENT, now: float | None = None) -> dict[str, Any]:
-    """Abstand zwischen zwei Abrufen EINES Abrufers (eigene IP), gelernt ohne die Grenze immer
-    wieder anzutesten:
-      • Untergrenze: alle Länder in 80 % des Intervalls, geteilt durch die Zahl der Abrufer.
-      • Bot-Prüfung bei Abstand a → Grenze = max(Grenze, a); neuer Abstand = a × 1,5.
-      • je 60 saubere Abrufe in Folge → ×0,9, aber nie unter Grenze × 1,5.
-    Die Grenze steigt nur; zurücksetzen hieße bewusst neu antesten."""
-    s = ctx.settings
-    n_agents = len(_live_agents(ctx, now or time.time()))
-    floor = max(s.sellers_pace_seconds, 0.8 * s.sellers_interval_minutes * 60 * n_agents / max(1, countries))
-    p = ctx.state.get(_key("pace", agent)) or {"seconds": 25.0, "ok": 0}
+def _fixed(p: dict[str, Any]) -> dict[str, Any]:
+    """Gespeicherten Takt eines Ausgangs auf den heutigen Stand bringen (alte Felder, LIMIT_FIX)."""
     if "limit" not in p:  # Stand von vor der Grenze: ein erhöhter Abstand kam von einer Prüfung
         p = {**p, "limit": p["seconds"] / SAFETY if p["seconds"] > 25.0 else 0.0}
+    if p.get("fix") != LIMIT_FIX[0]:
+        if p["limit"] > LIMIT_FIX[1]:
+            p = {**p, "limit": LIMIT_FIX[1], "seconds": LIMIT_FIX[1] * SAFETY, "ok": 0}
+        p = {**p, "fix": LIMIT_FIX[0]}
+    return p
+
+
+def _state_pace(ctx: Context, agent: str) -> dict[str, Any]:
+    key = _key("pace", agent)
+    raw = ctx.state.get(key)
+    if raw is None:
+        # Neuer Ausgang: mit der höchsten Grenze anfangen, die ein anderer Ausgang gelernt hat — nicht
+        # bei 25 s antesten (BrickLinks Prüfung kam bisher unter ~50 s, auf jeder IP gleich).
+        known = [_fixed(v)["limit"] for a in (ctx.state.get("sellers:agents") or {})
+                 if a != agent and (v := ctx.state.get(_key("pace", a)))]
+        limit = max(known, default=0.0)
+        p = {"seconds": limit * SAFETY if limit else 25.0, "ok": 0, "limit": limit, "fix": LIMIT_FIX[0]}
+    else:
+        p = _fixed(raw)
+        if p == raw:
+            return p
+    ctx.state.set(key, p)
+    return p
+
+
+def _pace(ctx: Context, event: str | None = None, agent: str = AGENT, now: float | None = None) -> dict[str, Any]:
+    """Abstand zwischen zwei Abrufen EINES Abrufers (eigene IP), gelernt ohne die Grenze immer
+    wieder anzutesten:
+      • nie unter `sellers_pace_seconds` (Vorgabe 60 s — ohne gelernte Grenze nicht tiefer);
+      • Bot-Prüfung bei Abstand a → Grenze = max(Grenze, a); neuer Abstand = Grenze × 1,5 (≤ 15 min);
+      • je 60 saubere Abrufe in Folge → ×0,9, aber nie unter Grenze × 1,5.
+    Nur echte Bot-Prüfungen zählen (`verdict` "bot"), Umleitungen und Serverfehler nicht. Die Grenze
+    steigt nur; zurücksetzen hieße bewusst neu antesten."""
+    s = ctx.settings
+    floor = s.sellers_pace_seconds
+    p = _state_pace(ctx, agent)
     current = max(floor, p["seconds"])
     if event == "challenge":
         limit = max(p["limit"], current)
-        p = {"seconds": min(s.sellers_interval_minutes * 60.0, limit * SAFETY), "ok": 0, "limit": limit}
+        p = {**p, "seconds": min(s.sellers_interval_minutes * 60.0, limit * SAFETY), "ok": 0, "limit": limit}
     elif event == "ok":
         p = {**p, "ok": p.get("ok", 0) + 1}
         if p["ok"] >= 60:
             p = {**p, "seconds": max(floor, p["limit"] * SAFETY, p["seconds"] * 0.9), "ok": 0}
     if event:
-        ctx.state.set(_key("pace", agent), p)
+        if event in ("challenge", "ok"):
+            ctx.state.set(_key("pace", agent), p)
         _hourly(ctx, agent, event, max(floor, p["seconds"]), p["limit"], now)
     return {**p, "seconds": max(floor, p["seconds"]), "floor": round(floor, 1), "limit": round(p["limit"], 1)}
 
@@ -275,18 +323,20 @@ def _hourly(ctx: Context, agent: str, event: str, pace: float, limit: float, now
     ctx.state.set("sellers:hourly", dict(sorted(h.items())[-720:]))
 
 
-def _pause(ctx: Context, now: float, reason: str, agent: str = AGENT) -> float:
-    """Exponentieller Rückzug je Abrufer: 30 min, 1 h, 2 h … höchstens 24 h; ein erfolgreicher Abruf setzt zurück."""
+def _pause(ctx: Context, now: float, reason: str, agent: str = AGENT, first: float = 1800, most: float = 86400) -> float:
+    """Exponentieller Rückzug je Abrufer: nach einer Bot-Prüfung 30 min, 1 h, 2 h … höchstens 24 h; nach
+    Umleitung/Fehler 10 min, 20 min … höchstens 2 h. Ein erfolgreicher Abruf setzt zurück."""
     p = ctx.state.get(_key("pause", agent)) or {}
     streak = int(p.get("streak", 0)) + 1
-    until = now + min(86400, 1800 * 2 ** (streak - 1))
+    until = now + min(most, first * 2 ** (streak - 1))
     ctx.state.set(_key("pause", agent), {"until": until, "streak": streak, "reason": reason, "at": now})
     log.warning("Händler-Sync (%s) zieht sich zurück bis %s: %s", agent, datetime.fromtimestamp(until, timezone.utc).isoformat(), reason)
     return until
 
 
 @_serial
-def ingest(ctx: Context, path: str, at: float, status: int, wire: int, body: bytes, agent: str = AGENT) -> dict[str, Any]:
+def ingest(ctx: Context, path: str, at: float, status: int, wire: int, body: bytes, agent: str = AGENT,
+           location: str | None = None) -> dict[str, Any]:
     """Eine vom Abrufer geholte Seite übernehmen. Rückgabe: weitermachen oder anhalten."""
     now = time.time()
     t = _add_traffic(ctx, at, wire)
@@ -294,24 +344,35 @@ def ingest(ctx: Context, path: str, at: float, status: int, wire: int, body: byt
     if leases.pop(path, None) is not None:
         ctx.state.set("sellers:lease", leases)
     text = _text(body) if body else ""
-    active = sum(1 for v in (ctx.state.get("sellers:countries") or {}).values() if v.get("stores"))
+    offline = ctx.state.get("sellers:offline") or {}
     if status == 0:
+        ctx.state.set("sellers:offline", {**offline, agent: now})
         # Keine Verbindung (Tunnel startet noch, Netz weg) ist keine Antwort von BrickLink: kein
         # Rückzug, kein langsamerer Takt — in einer Minute derselbe Versuch.
-        _hourly(ctx, agent, "offline", 0, 0, now)
+        _pace(ctx, "offline", agent, now)
         ctx.state.set(_key("pause", agent), {**(ctx.state.get(_key("pause", agent)) or {}), "until": now + 60,
                                              "reason": "keine Verbindung", "at": now})
         return {"ok": False, "stop": True, "pause_until": now + 60}
-    if challenged(status, text):
-        _pace(ctx, active, "challenge", agent, now)
-        until = _pause(ctx, now, f"HTTP {status}" + (" Bot-Prüfung" if status == 405 or "Human Verification" in text else ""), agent)
-        return {"ok": False, "stop": True, "pause_until": until}
+    if agent in offline:
+        ctx.state.set("sellers:offline", {a: v for a, v in offline.items() if a != agent})
+    kind = verdict(status, text)
+    if kind:
+        reason = f"HTTP {status}" + (f" → {location[:120]}" if location else "") + (" Bot-Prüfung" if kind == "bot" else "")
+        if kind == "bot":
+            p = _pace(ctx, "challenge", agent, now)
+            until = _pause(ctx, now, reason, agent)
+        else:
+            p = _pace(ctx, "other", agent, now)
+            until = _pause(ctx, now, reason, agent, first=600, most=7200)
+        # kind/reason/pace/limit: der Abrufer meldet eine Bot-Prüfung per ntfy (homelab nas-bricklink).
+        return {"ok": False, "stop": True, "pause_until": until, "kind": kind, "reason": reason,
+                "pace": round(p["seconds"], 1), "limit": round(p["limit"], 1)}
     sizes = ctx.state.get("sellers:sizes") or {}
     sizes[path] = wire
     ctx.state.set("sellers:sizes", sizes)
     if (ctx.state.get(_key("pause", agent)) or {}).get("streak"):
         ctx.state.set(_key("pause", agent), {})
-    _pace(ctx, active, "ok", agent, now)
+    _pace(ctx, "ok", agent, now)
     if path == BROWSE:
         countries = parse_countries(text)
         if not countries:
@@ -379,6 +440,7 @@ def status(ctx: Context) -> dict[str, Any]:
     last = ctx.state.get("sellers:last") or {}
     countries = ctx.state.get("sellers:countries") or {}
     s = ctx.settings
+    live = _live_agents(ctx, now)
     return {
         "enabled": s.sellers_enabled,
         "countries": len(countries),
@@ -388,13 +450,13 @@ def status(ctx: Context) -> dict[str, Any]:
         "oldest_country_age_min": round((now - min(last.values())) / 60, 1) if last else None,
         "traffic_today": traffic(ctx, now),
         "traffic_history": ctx.state.get("sellers:traffic") or {},
-        "budget_bytes": s.sellers_daily_bytes,
         "interval_minutes": s.sellers_interval_minutes,
+        "rest_minutes": s.sellers_rest_minutes,
         "problem": ctx.state.get("sellers:problem"),
         "agents": {
-            a: {**v, **{k: w for k, w in _pace(ctx, sum(1 for c in countries.values() if c.get("stores")), agent=a, now=now).items()
-                        if k in ("limit", "floor")},
-                "pace": _pace(ctx, sum(1 for c in countries.values() if c.get("stores")), agent=a, now=now)["seconds"],
+            a: {**v, **{k: w for k, w in _pace(ctx, agent=a, now=now).items() if k in ("limit", "floor")},
+                "pace": _pace(ctx, agent=a, now=now)["seconds"], "live": a in live,
+                "offline_at": (ctx.state.get("sellers:offline") or {}).get(a),
                 "pause": ctx.state.get(_key("pause", a)) or {}}
             for a, v in sorted((ctx.state.get("sellers:agents") or {}).items())
         },
@@ -408,10 +470,12 @@ def _plan_summary(ctx: Context) -> dict[str, Any]:
     t = intervals(ctx)
     if not t:
         return {}
-    vals = sorted(t.values())
-    return {"home_min": round(t.get(ctx.settings.shop_country, 0) / 60, 1), "median_min": round(vals[len(vals) // 2] / 60, 1),
-            "max_min": round(vals[-1] / 60, 1), "at_target": sum(1 for v in vals if v <= ctx.settings.sellers_interval_minutes * 60 + 1),
-            "countries": len(vals)}
+    s = ctx.settings
+    home = s.shop_country
+    rest = sorted(v for c, v in t.items() if c != home)
+    return {"home_s": round(t[home]) if home in t else None, "home_min": round(t.get(home, 0) / 60, 1),
+            "median_min": round(rest[len(rest) // 2] / 60, 1) if rest else None, "max_min": round(rest[-1] / 60, 1) if rest else None,
+            "at_target": sum(1 for v in rest if v <= s.sellers_rest_minutes * 60 + 1), "countries": len(rest)}
 
 
 def _cadence(ctx: Context) -> dict[str, Any]:
@@ -421,5 +485,5 @@ def _cadence(ctx: Context) -> dict[str, Any]:
         return {}
     vals = sorted(gaps.values())
     home = ctx.settings.shop_country
-    return {"home": round(gaps[home] / 60, 1) if home in gaps else None, "median": round(vals[len(vals) // 2] / 60, 1),
+    return {"home": round(gaps[home] / 60, 1) if home in gaps else None, "home_s": gaps.get(home), "median": round(vals[len(vals) // 2] / 60, 1),
             "max": round(vals[-1] / 60, 1), "countries": len(vals)}

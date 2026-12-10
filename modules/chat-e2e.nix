@@ -1,31 +1,8 @@
 { self, ... }:
 {
-  # End-to-End-Tests für den Chat-Stack auf chat.steinaberfein.de.
-  #
-  # Warum überhaupt: die interessanten Fehler dieses Stacks sind allesamt LEISE. Ein
-  # OAuth-Client, der beim Start nicht registriert wird, kostet eine Logzeile und sonst
-  # nichts — bis jemand klickt (2026-09-03 genau so passiert). Ein weggerutschter
-  # Modell-Grant zeigt sich erst, wenn mschuett vor einer leeren Auswahl steht. Ein
-  # `ENABLE_LOGIN_FORM=True` fällt niemandem auf, macht die Instanz aber zu einem
-  # offenen Admin-Claim. Alle drei prüft ein Blick auf „läuft der Pod?" NICHT.
-  #
-  # Der Test läuft deshalb gegen die ÖFFENTLICHE URL, nicht gegen den ClusterIP: damit
-  # liegen Gateway-Listener, HTTPRoute und TLS mit im Pfad. Hairpin über die eigene
-  # öffentliche IP funktioniert auf netcup (2026-09-03 verifiziert, 152.53.15.24).
-  #
-  # Authentifiziert wird als mschuett mit einem selbst signierten HS256-JWT — dasselbe
-  # Verfahren, das der Modell-Gating-Sidecar in modules/openwebui.nix benutzt. Kein
-  # Passwort, kein API-Key, kein zusätzliches Secret: der WEBUI_SECRET_KEY liegt ohnehin
-  # als agenix-Secret auf diesem Host. Ein Passwort ginge auch gar nicht — kanidm kann
-  # Personen-Credentials nicht provisionieren, die entstehen nur interaktiv.
-  #
-  # Die Soll-Werte kommen aus `self.chat` (definiert in modules/openwebui.nix), nicht aus
-  # Literalen hier. Ein Test mit eigener Wahrheit bestätigt irgendwann grün eine
-  # Vergangenheit.
-  #
-  # Fehlschlag = Unit failed = sichtbar in `systemctl --failed`. Bewusst KEIN Alerting
-  # hier: das gehört in die Monitoring-Schicht, nicht in den Test.
-  #
+  # Bewusst gegen die ÖFFENTLICHE URL (Gateway/TLS im Pfad). Auth per selbst signiertem HS256-JWT
+  # (WEBUI_SECRET_KEY): kanidm-Passwörter entstehen nur interaktiv. Soll-Werte aus `self.chat`
+  # (modules/openwebui.nix), nie als Literale hier.
   # Manuell:  ssh netcup 'systemctl start chat-e2e; journalctl -u chat-e2e -n 60 --no-pager'
   flake.modules.nixos.chat-e2e =
     {
@@ -44,20 +21,9 @@
       ]
       ++ map (s: "server:mcp:${s}") mailSlugs;
 
-      # Echter MCP-Aufruf gegen einen Mail-MCP, ausgeführt IM open-webui-Pod (nur der
-      # darf laut CNP hinein). Kommt per stdin in den Pod, samt Bearer in der ersten
-      # Zeile — so steht der Token weder in argv auf dem Host noch im Pod.
-      # Ruft list_folders, also ein echtes IMAP-LOGIN: fällt auf, wenn das
-      # App-Passwort widerrufen wurde. 96 Logins am Tag sind weniger als jedes
-      # Mailprogramm mit Abruf alle 5 Minuten.
-      #
-      # Timeouts wie open-webui 0.11 beim echten Chat, damit der Test genau dann rot wird,
-      # wenn auch der Nutzer einen Fehler sähe — nicht früher, nicht später:
-      #   * initialize: MCP_INITIALIZE_TIMEOUT, Default 10 s (bei uns nicht gesetzt)
-      #   * tools/call: das MCP-SDK baut httpx.Timeout(30, read=300); ein Gesamtlimit für
-      #     Tool-Aufrufe hat open-webui nicht (middleware.py, `result = await function(…)`).
-      #     Bricht der MCP vorher selbst ab, landet seine Meldung als Tool-Ergebnis beim
-      #     Modell — genau das, was diese Probe dann auch meldet.
+      # IM open-webui-Pod (nur der darf laut CNP hinein); Skript samt Bearer per stdin, damit der
+      # Token in keinem argv steht. Timeouts wie open-webui (initialize 10 s, tools/call read 300 s):
+      # rot genau dann, wenn auch der Nutzer einen Fehler sähe.
       mailProbe = pkgs.writeText "mail-mcp-probe.sh" ''
         set -u
         URL=$1
@@ -93,9 +59,8 @@
           pkgs.coreutils
           pkgs.gnugrep
         ];
-        # set -e wäre hier falsch: der Test soll ALLE Prüfungen laufen lassen und am Ende
-        # eine vollständige Liste zeigen, statt beim ersten Fehler abzubrechen und die
-        # restlichen Befunde zu verstecken.
+        # Kein set -e: der Test soll ALLE Prüfungen laufen lassen und am Ende die
+        # vollständige Liste zeigen.
         text = ''
           set -uo pipefail
 
@@ -246,6 +211,27 @@
             *) fail "BrickLink-MCP antwortet $bl ohne Bearer (erwartet 401/403)" ;;
           esac
 
+          # ── 8b. BrickLink-Insights (Backend der Firefox-Erweiterung) für den Nicht-Admin ──
+          # Gleicher Weg wie die Erweiterung: Chat-Anmeldung als Bearer → eigener Shop,
+          # Top-Liste mit Zeilen, Bestellungen nicht älter als 2 h (Sammler lebt).
+          me=$(curl -sf --max-time 20 -H "$AUTH" "$ORIGIN/bricklink-insights/api/v1/me" || true)
+          if [ "$(printf '%s' "$me" | jq -r '.email // empty' 2>/dev/null)" = "${spec.limitedUserEmail}" ] \
+             && [ -n "$(printf '%s' "$me" | jq -r '.store // empty' 2>/dev/null)" ]; then
+            pass "Insights /me: Shop $(printf '%s' "$me" | jq -r .store)"
+            age=$(printf '%s' "$me" | jq -r '.freshness.orders_age_hours // 99')
+            if printf '%s' "$me" | jq -e '(.freshness.orders_age_hours // 99) < 2' >/dev/null; then
+              pass "Insights: Bestellungen $age h alt"
+            else
+              fail "Insights: Bestellungen $age h alt (Sammler hängt?)"
+            fi
+          else
+            fail "Insights /me für ${spec.limitedUserEmail}: $(printf '%s' "$me" | head -c 200)"
+          fi
+          rows=$(curl -sf --max-time 30 -H "$AUTH" \
+                   "$ORIGIN/bricklink-insights/api/v1/top?metric=orders&days=365&limit=5" \
+                   | jq -r '.rows | length' 2>/dev/null || echo 0)
+          if [ "''${rows:-0}" -gt 0 ]; then pass "Insights /top: $rows Zeilen"; else fail "Insights /top leer"; fi
+
           # ── 9. Mail-MCPs: verschlossen ohne Bearer, Postfach-Login mit Bearer ─────
           ${lib.concatMapStrings (slug: ''
             code=$(k3s kubectl -n chat exec deploy/open-webui -c open-webui -- \
@@ -305,23 +291,15 @@
         serviceConfig = {
           Type = "oneshot";
           ExecStart = lib.getExe script;
-          # Heartbeat an Gatus, egal wie der Lauf ausging. ExecStopPost statt
-          # eines Anhängsels im Skript: systemd setzt hier $EXIT_STATUS, und der
-          # Push passiert damit auch dann, wenn der Test mitten im Lauf stirbt.
-          #
-          # Warum das den Test aufwertet: bisher fiel ein DAUERHAFT roter
-          # chat-e2e nur auf, wenn jemand ins Journal sah. Jetzt ist sowohl das
-          # rote Ergebnis als auch das AUSBLEIBEN des Laufs eine Meldung.
+          # Heartbeat an Gatus per ExecStopPost: systemd setzt $EXIT_STATUS, und der
+          # Push passiert auch, wenn der Test mitten im Lauf stirbt.
           ExecStopPost = "${heartbeat}";
         };
       };
 
-      # Alle 15 Minuten plus einmal nach dem Boot. Bewusst ein Timer und kein
-      # `wantedBy = multi-user.target`: nach einem Deploy braucht der Pod bis zu fünf
-      # Minuten, bis er wirklich oben ist (terminationGracePeriod 300 bei Recreate) —
-      # ein Test direkt in der Aktivierung würde zuverlässig rot melden, obwohl alles in
-      # Ordnung ist. `Persistent` bewusst NICHT: ein verpasster Lauf soll nicht
-      # nachgeholt werden, der nächste kommt in 15 Minuten von selbst.
+      # Timer statt `wantedBy = multi-user.target`: nach einem Deploy braucht der Pod bis
+      # zu 5 min (terminationGracePeriod 300) — ein Test in der Aktivierung wäre falsch rot.
+      # Kein `Persistent`: der nächste Lauf kommt ohnehin in 15 min.
       systemd.timers.chat-e2e = lib.mkIf (config.services.k3s.role == "server") {
         description = "chat-e2e regelmäßig laufen lassen";
         wantedBy = [ "timers.target" ];

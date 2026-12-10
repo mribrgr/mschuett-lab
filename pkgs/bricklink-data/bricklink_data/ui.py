@@ -798,6 +798,12 @@ def bar(value: float, total: float) -> str:
     return f'<div class=bar><span style="width:{pct:.1f}%"></span></div>'
 
 
+def _secs(v: float | None) -> str:
+    if not v:
+        return "–"
+    return f"{round(v)} s" if v < 120 else f"{v / 60:.0f} min"
+
+
 def _ago(ts: Any, now: float) -> str:
     if not ts:
         return "–"
@@ -1024,6 +1030,7 @@ def dashboard(status: dict[str, Any], cov: dict[str, Any], nav: Nav) -> bytes:
         days = sorted((hs.get("traffic_history") or {}).items())[-14:]
         agents = " · ".join(
             f"{e(name)}: {_ago(ag.get('at'), now)}, {num(int(ag.get('pace') or 0))} s Abstand"
+            + ("" if ag.get("live", True) else " (zählt gerade nicht: ohne Verbindung oder im Rückzug)")
             + (f" (geprüft zuletzt bei {num(int(ag['limit']))} s)" if ag.get("limit") else "")
             + (f", <strong>Rückzug bis {time.strftime('%H:%M', time.gmtime(ag['pause']['until']))} UTC ({e(ag['pause'].get('reason'))})</strong>"
                if (ag.get("pause") or {}).get("until", 0) > now else "")
@@ -1031,17 +1038,17 @@ def dashboard(status: dict[str, Any], cov: dict[str, Any], nav: Nav) -> bytes:
         )
         seller_card = (
             "<section class=card><h2>Händler-Sync (Shopverzeichnis, alle Länder)</h2>"
-            f"<p class=sub>Alle {hs.get('interval_minutes')} min jede Länderseite, abgerufen vom NAS — direkt und über den Router "
-            f"bei Max, je eigene IP. {num(hs.get('stores') or 0)} Shops in {num(hs.get('countries') or 0)} Ländern · letzter Abruf "
-            f"{_ago(hs.get('last_fetch'), now)}"
-            + (f" · Takt je Land: {e(hs['cadence'].get('home'))} min im eigenen Land, Median {e(hs['cadence'].get('median'))} min, "
+            f"<p class=sub>Das eigene Land so oft es die Kapazität hergibt, alle übrigen mindestens alle {hs.get('rest_minutes')} min — "
+            f"abgerufen vom NAS: direkt, über den Router bei Max und über das Agent-Lab, je eigene IP. "
+            f"{num(hs.get('stores') or 0)} Shops in {num(hs.get('countries') or 0)} Ländern · letzter Abruf {_ago(hs.get('last_fetch'), now)}"
+            + (f" · Takt je Land: {_secs(hs['cadence'].get('home_s'))} im eigenen Land, übrige im Median {e(hs['cadence'].get('median'))} min, "
                f"langsamstes {e(hs['cadence'].get('max'))} min" if hs.get("cadence") else "")
-            + (f" · Plan: {num(hs['plan']['at_target'])} von {num(hs['plan']['countries'])} Ländern im {e(hs.get('interval_minutes'))}-Minuten-Takt, "
-               f"übrige im Median alle {e(hs['plan']['median_min'])} min (Kapazität begrenzt durch BrickLinks Bot-Prüfung)"
-               if hs.get("plan") and hs["plan"]["at_target"] < hs["plan"]["countries"] else "")
+            + (f" · Plan: eigenes Land alle {_secs(hs['plan'].get('home_s'))}, {num(hs['plan']['at_target'])} von "
+               f"{num(hs['plan']['countries'])} übrigen Ländern im {e(hs.get('rest_minutes'))}-Minuten-Takt"
+               + (f", Rest im Median alle {e(hs['plan']['median_min'])} min (Kapazität begrenzt durch BrickLinks Bot-Prüfung)"
+                  if hs["plan"]["at_target"] < hs["plan"]["countries"] else "") if hs.get("plan") else "")
             + f"</p><p class=sub>Abrufer: {agents or '–'}</p>"
-            f"<div class=sub style='margin:0'>Netz heute {bytes_(tr.get('bytes', 0))} von {bytes_(hs.get('budget_bytes') or 0)} · "
-            f"{num(tr.get('requests', 0))} Abrufe</div>{bar(tr.get('bytes', 0), hs.get('budget_bytes') or 1)}"
+            f"<div class=sub style='margin:0'>Netz heute {bytes_(tr.get('bytes', 0))} · {num(tr.get('requests', 0))} Abrufe</div>"
             + (stacked_columns([d for d, _v in days], [("Netz (MB)", "var(--s1)", [v["bytes"] / 1e6 for _d, v in days])], None)
                if len(days) > 1 else "")
             + "</section>"

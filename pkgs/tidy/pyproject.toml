@@ -1,0 +1,21 @@
+[build-system]
+requires = ["setuptools>=68"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "tidy"
+version = "0.1.0"
+description = "Tidy: review files from a phone, Tinder-style - collects decisions, deletes nothing"
+requires-python = ">=3.12"
+# Bewusst keine Abhängigkeiten: nur die Python-Standardbibliothek.
+dependencies = []
+
+[project.scripts]
+tidy = "tidy.__main__:main"
+
+[tool.setuptools]
+packages = ["tidy"]
+include-package-data = true
+
+[tool.setuptools.package-data]
+tidy = ["static/*", "static/**/*"]

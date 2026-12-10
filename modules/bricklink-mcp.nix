@@ -1,63 +1,14 @@
 { inputs, self, ... }:
 {
-  # BrickLink-MCP — Verwaltung MEHRERER BrickLink-Shops aus dem Chat.
-  #
-  # Ziel (2026-08-27 festgelegt): mschuett verwaltet SteinAberFein über
-  # chat.mauritiusberger.de und braucht die BrickLink-Web-UI langfristig nicht mehr;
-  # mberger verwaltet dinoland über denselben Weg.
-  #
-  # ── SHOP-TRENNUNG IST DIE WICHTIGSTE EIGENSCHAFT ──────────────────────────────
-  # Jeder Shop hat sein EIGENES agenix-Secret mit eigenem Consumer-/Token-Paar und
-  # eigenem BL-Benutzernamen. Der Server kennt keinen „aktuellen Shop": jedes
-  # store-bezogene Tool nimmt einen `store`-Parameter, und ohne eindeutigen Shop
-  # lehnt es ab, statt zu raten. Zusätzlich prüft jeder SCHREIBENDE Aufruf, dass
-  # `seller_name` der Bestellung zum Benutzernamen des gewählten Shops passt — ein
-  # falscher Shop schreibt damit nichts, selbst wenn das Modell sich vertut.
-  #
-  # `userDefaults` unten bestimmt, welcher Shop gilt, wenn der Nutzer keinen nennt.
-  # Das funktioniert NUR, wenn OpenWebUI die Nutzer-Header mitschickt
-  # (`ENABLE_FORWARD_USER_INFO_HEADERS = "True"` in modules/openwebui.nix). Ohne sie
-  # verlangt der Server bei jedem Aufruf eine ausdrückliche Shop-Angabe — was
-  # funktional in Ordnung, aber im Gespräch lästig ist.
-  #
-  # ── Warum ein eigener Dienst und nicht BrickStores MCP ────────────────────────
-  # BrickStore (2026.7.1) hat selbst einen MCP-Server (src/mcp-server/), der kann
-  # aber nur Katalog und offene Dokumente — keine Bestellungen, keine Statuswechsel,
-  # und er lebt in einer Desktop-Qt-App. Hier läuft ein eigener Server im Cluster.
-  #
-  # ── Datenquellen ─────────────────────────────────────────────────────────────
-  #   1. Store API v1 (api.bricklink.com, OAuth 1.0a, EIGENER Consumer-Key):
-  #      Bestellungen, Positionen, Nachrichten (nur empfangene), Feedback,
-  #      Inventar, Katalog-Einzelabfragen, Preis-Guide, Benachrichtigungen sowie
-  #      die zwei erlaubten Statuswechsel.
-  #      ⚠️ Das Access-Token ist an eine REGISTRIERTE IP gebunden ("BrickLink
-  #      resources are accessible only from the registered location") — für dieses
-  #      Deployment die netcup-Public-IP aus base/_network.nix. Zieht der Dienst
-  #      auf einen anderen Host, MUSS das Token neu registriert werden.
-  #      Limit: 5000 Requests/Tag; der Server bucht mit und blockt vorher.
-  #   2. Offizieller Katalog-Export (www.bricklink.com/catalogDownload.asp) für
-  #      den Offline-Suchindex. Die API hat KEINE Textsuche — ohne Index gibt es
-  #      kein „finde die Teilenummer zu 'Brick 2 x 4'".
-  #      Dieser Weg braucht eine Web-Session und die gibt es nur über den
-  #      BrickStore-Client-Pfad: Header `x-bl-client-id` mit BrickStores UUID
-  #      plus ein Token, das Max SELBST auf
-  #      bricklink.com/v3/brickstore-access-management.page erzeugt.
-  #      ⚠️ Dieses Token läuft nach 30 TAGEN ab und muss von Hand erneuert werden
-  #      (inhärent interaktiv, deshalb erlaubte Ausnahme vom Deklarativ-Prinzip).
-  #      Läuft es ab, funktioniert alles außer `catalog_refresh` weiter.
-  #
-  # ── Was hier bewusst NICHT geht ──────────────────────────────────────────────
-  # Nachrichten SENDEN, Rechnung senden, Wanted Lists, Store-Statistiken und die
-  # Katalog-Suche über die Web-UI: alles nur im Web verfügbar. Phase 2 (Playwright)
-  # ist bewusst zurückgestellt — BrickLink hängt eine AWS-WAF-Challenge vor die
-  # Seiten, das wird ein eigenes Projekt.
-  #
-  # ── Zugriff ──────────────────────────────────────────────────────────────────
-  # Kein Ingress. OpenWebUI 0.11 spricht natives MCP ausschließlich über
-  # Streamable HTTP und verbindet sich CLUSTERINTERN; zusätzlich lässt eine
-  # CiliumNetworkPolicy nur den open-webui-Pod herein, und der Server verlangt
-  # einen Bearer-Token. In OpenWebUI wird die Verbindung per Access Control auf
-  # Max' Gruppe eingeschränkt (Admin → Integrations → External Tool Servers).
+  # Eigener Dienst statt BrickStores MCP: der kann keine Bestellungen/Statuswechsel.
+  # ⚠️ SHOP-TRENNUNG: jeder Shop hat ein EIGENES agenix-Secret (Token-Paar + BL-Benutzername);
+  # jedes Store-Tool verlangt einen eindeutigen `store`, schreibende Aufrufe prüfen
+  # `seller_name` — ein falscher Shop schreibt nichts.
+  # ⚠️ Das Store-API-Token ist an eine REGISTRIERTE IP gebunden (netcup-Public-IP): bei
+  # Hostwechsel neu registrieren. Limit 5000 Requests/Tag.
+  # ⚠️ Der Katalog-Export (Offline-Suchindex; die API hat keine Textsuche) braucht ein Token,
+  # das Max SELBST auf bricklink.com/v3/brickstore-access-management.page erzeugt. Es läuft
+  # nach 30 TAGEN ab (Erneuerung inhärent interaktiv); dann geht nur `catalog_refresh` nicht.
   perSystem =
     { pkgs, system, ... }:
     {
@@ -71,15 +22,18 @@
           fastmcp
           requests
           requests-oauthlib
+          starlette
+          uvicorn
         ];
+        nativeCheckInputs = [ pkgs.python3Packages.httpx ];
         pythonImportsCheck = [ "bricklink_mcp" ];
-        # Der Test fährt einen Fake-BrickLink auf 127.0.0.1 und prüft damit die
-        # OAuth-1.0a-Signatur, die meta-Auswertung, Cache und Tageskontingent —
-        # ohne Netz, also sandbox-tauglich.
+        # Test gegen einen Fake-BrickLink auf 127.0.0.1 — ohne Netz, also sandbox-tauglich.
         checkPhase = ''
           runHook preCheck
           export BRICKLINK_DATA_DIR="$TMPDIR/bricklink"
           ${pkgs.python3.interpreter} tests/test_bricklink_mcp.py
+          export BRICKLINK_DATA_DIR="$TMPDIR/insights"
+          ${pkgs.python3.interpreter} tests/test_insights.py
           runHook postCheck
         '';
       };
@@ -100,25 +54,23 @@
               fastmcp
               requests
               requests-oauthlib
+              starlette
+              uvicorn
             ];
+            nativeCheckInputs = [ pkgsBl.python3Packages.httpx ];
             pythonImportsCheck = [ "bricklink_mcp" ];
             checkPhase = ''
               runHook preCheck
               export BRICKLINK_DATA_DIR="$TMPDIR/bricklink"
               ${pkgsBl.python3.interpreter} tests/test_bricklink_mcp.py
+              export BRICKLINK_DATA_DIR="$TMPDIR/insights"
+              ${pkgsBl.python3.interpreter} tests/test_insights.py
               runHook postCheck
             '';
           };
-          # ── Dateiserver-Sidecar ────────────────────────────────────────────────
-          # Ausliefern übernimmt nginx, NICHT der MCP-Prozess: der bleibt vom Internet
-          # getrennt (die CiliumNetworkPolicy öffnet 8081 nur für open-webui). nginx
-          # kennt genau ein Verzeichnis, lesend, ohne Index — und prüft vorher
-          # Signatur und Ablaufdatum des Links (ngx_http_secure_link_module).
-          #
-          # Die Config wird beim Start nach /tmp gerendert, weil das Geheimnis dort
-          # eingesetzt wird. In eine ConfigMap gehört es nicht (die ist im Klartext für
-          # jeden lesbar, der `get configmap` darf), und nginx kann keine Env-Variablen
-          # in der Config auflösen.
+          # nginx liefert aus, NICHT der MCP (der bleibt vom Internet getrennt), und prüft Signatur
+          # und Ablauf des Links. Config zur Laufzeit nach /tmp gerendert: das Geheimnis gehört
+          # nicht in eine ConfigMap, und nginx löst keine Env-Variablen auf.
           filesServer = pkgsBl.writeShellScriptBin "bricklink-files-server" ''
             set -euo pipefail
             if [ -z "''${BRICKLINK_FILES_SECRET:-}" ]; then
@@ -204,8 +156,7 @@
               app
               filesServer
               pkgsBl.nginx
-              # sqlite3-CLI: der Katalogindex und der Zustand liegen als SQLite im
-              # PVC — ohne CLI ist im Pod keine lesende Diagnose möglich.
+              # sqlite3-CLI für lesende Diagnose von Katalogindex und Zustand im PVC.
               pkgsBl.sqlite
               pkgsBl.coreutils
               pkgsBl.bashInteractive
@@ -229,8 +180,7 @@
             entrypoint = [ "/bin/bricklink-mcp" ];
             env = [
               "PATH=/bin"
-              # Ohne CA-Bundle scheitert jeder TLS-Call nach api.bricklink.com mit
-              # „certificate verify failed" — gleiche Falle wie bei openwebui/meridian.
+              # Ohne CA-Bundle scheitert jeder TLS-Call („certificate verify failed").
               "SSL_CERT_FILE=${pkgsBl.cacert}/etc/ssl/certs/ca-bundle.crt"
               "REQUESTS_CA_BUNDLE=${pkgsBl.cacert}/etc/ssl/certs/ca-bundle.crt"
             ];
@@ -238,49 +188,28 @@
           };
         };
 
-      # ── Code-Sandbox (Jupyter) ────────────────────────────────────────────────
-      # OpenWebUIs Code-Interpreter kann zwei Motoren: `pyodide` läuft im BROWSER,
-      # `jupyter` gegen einen echten Kernel. Bis 2026-09-02 lief hier pyodide, und das
-      # hatte zwei harte Grenzen, an denen mschuett hängengeblieben ist:
-      #   * keine PDF-Bibliotheken — „In dieser Umgebung stehen keine PDF-Bibliotheken
-      #     zur Verfügung" (sein Chat zur Mieterselbstauskunft), und pyodide verbietet
-      #     Nachinstallieren ausdrücklich,
-      #   * erzeugte Dateien landen in `/mnt/uploads` — das ist eine IndexedDB IM
-      #     BROWSER (src/lib/workers/pyodide.worker.ts), nicht der Server. Deshalb kam
-      #     niemand an die Dateien.
-      # Ein eigenes Image löst beides: fette Bibliotheksauswahl, echtes Dateisystem.
-      #
-      # Der Container läuft im SELBEN Pod wie der MCP. Das ist keine Bequemlichkeit,
-      # sondern der Grund, warum es überhaupt geht: das Daten-PVC ist ReadWriteOnce,
-      # zwei Pods würden sich um den Mount streiten. So teilen MCP, Dateiserver und
-      # Sandbox denselben Mount — und die Dateien der Sandbox sind über dieselben
-      # signierten Links abrufbar wie die BrickLink-Exporte.
+      # Im SELBEN Pod wie der MCP, weil das Daten-PVC RWO ist — so sind Sandbox-Dateien über
+      # dieselben signierten Links abrufbar.
       packages.bricklink-sandbox-image =
         let
           pkgsSb = import inputs.nixpkgs {
             inherit system;
             overlays = [ inputs.nix-snapshotter.overlays.default ];
           };
-          # Was hier NICHT drin ist, kann das Modell auch nicht nachinstallieren: ein
-          # nix-Python-Env ist unveränderlich. Deshalb bewusst großzügig — die Liste
-          # deckt PDF (lesen, schreiben, Formulare, Rendern), Tabellen, Diagramme,
-          # Office-Formate und HTTP ab.
+          # Bewusst großzügig: nachinstallieren kann das Modell nichts (nix-Env ist unveränderlich).
           pyEnv = pkgsSb.python3.withPackages (ps: [
             ps.jupyter-server
             ps.ipykernel
-            # PDF
             ps.pypdf
             ps.pikepdf
             ps.pdfplumber
             ps.pymupdf
             ps.reportlab
-            # Daten und Darstellung
             ps.pandas
             ps.numpy
             ps.matplotlib
             ps.openpyxl
             ps.tabulate
-            # Sonstiges
             ps.python-docx
             ps.pillow
             ps.lxml
@@ -342,8 +271,7 @@
               "PATH=/bin"
               "SSL_CERT_FILE=${pkgsSb.cacert}/etc/ssl/certs/ca-bundle.crt"
               "REQUESTS_CA_BUNDLE=${pkgsSb.cacert}/etc/ssl/certs/ca-bundle.crt"
-              # HOME muss beschreibbar sein: jupyter legt Runtime-Dateien an, und
-              # matplotlib braucht ein Cache-Verzeichnis (sonst Warnung bei jedem Import).
+              # HOME beschreibbar: jupyter-Runtime-Dateien und matplotlib-Cache.
               "HOME=/data/workspace"
               "MPLCONFIGDIR=/data/workspace/.matplotlib"
               "MPLBACKEND=Agg"
@@ -365,38 +293,28 @@
       img = self.packages.${pkgs.stdenv.hostPlatform.system}.bricklink-mcp-image;
       sandboxImg = self.packages.${pkgs.stdenv.hostPlatform.system}.bricklink-sandbox-image;
 
-      # EINZIGE Quelle dafür, welche Shops es gibt. Reihenfolge = Reihenfolge in
-      # Aufzählungen, die der Chat dem Nutzer vorlegt.
-      #
-      # `slug` ist der stabile Schlüssel (Tool-Parameter, Env-Präfix, Name der
-      # age-Datei, Kontingentzähler). `label` ist der Anzeigename. Der
-      # BL-BENUTZERNAME steht NICHT hier, sondern im Secret des Shops — er gehört
-      # zu den Credentials und wird gegen `seller_name` geprüft.
-      stores = [
-        {
-          slug = "steinaberfein";
-          label = "SteinAberFein";
-          # Das 30-Tage-Web-Token für die XML-Exporte liegt historisch in einer eigenen
-          # Datei — und es GEHÖRT Max' Konto (am 2026-08-27 verifiziert: die Wanted-Seite
-          # meldet `username = 'SteinAberFein'`). Deshalb wird es genau diesem Shop
-          # zugeordnet. Bei neuen Shops gehört das Token als WEB_TOKEN ins Shop-Secret.
-          hasSeparateWebToken = true;
-        }
-        {
-          # ⚠️ Shopname und BL-KONTO sind hier verschieden: der Shop heißt „Dinoland",
-          # das Verkäuferkonto `dinoliebe` (https://store.bricklink.com/dinoliebe).
-          # Der Slug folgt dem Shopnamen, weil im Chat davon geredet wird; der
-          # Kontoname steht als USERNAME im Secret und ist der Guard gegen
-          # Shop-Verwechslung. Aufgelöst wird BEIDES — `store="dinoland"` genauso wie
-          # `store="dinoliebe"`.
-          slug = "dinoland";
-          label = "Dinoland";
-        }
-      ];
+      # Shops und API-Budget teilt sich der Dienst mit bricklink-data (gleiche Consumer-Keys).
+      shared = import ./_bricklink.nix;
+      inherit (shared) stores;
 
-      # Welcher Shop gilt, wenn der Nutzer keinen nennt. Schlüssel ist die
-      # OpenWebUI-E-Mail (aus kanidm), zusätzlich der Anzeigename als Fallback.
-      # Am 2026-08-27 aus der OpenWebUI-DB gelesen.
+      # Wer die Browser-Erweiterung („BrickLink Insights") benutzen darf, und welche Shops
+      # (erster = Standard). Schlüssel = E-Mail des OpenWebUI-Kontos; die Erweiterung meldet
+      # sich mit dem Chat-Cookie an.
+      insightsUsers = {
+        "steinaberfeinbl@gmail.com" = [ "steinaberfein" ];
+        "mauritius.berger@develappers.de" = [
+          "dinoland"
+          "steinaberfein"
+        ];
+      };
+      insightsPath = "/bricklink-insights/";
+      insightsPort = 8083;
+      # Massen-Crawl des Preis-Guides macht bricklink-data (modules/bricklink-data/); der
+      # Sammler hier holt dessen Zeilen und ruft selbst nur On-Demand ab.
+      dataApiUrl = "http://bricklink-data.bricklink.svc.cluster.local:8090";
+      marketFeedUrl = "${dataApiUrl}/api/market/rows";
+
+      # Default-Shop, wenn der Nutzer keinen nennt: OpenWebUI-E-Mail, Anzeigename als Fallback.
       userDefaults = {
         "steinaberfeinbl@gmail.com" = "steinaberfein";
         "Max Schütt" = "steinaberfein";
@@ -410,24 +328,18 @@
       # Signierschlüssel für die Download-Links. Zufällig erzeugt, kein Wert von
       # BrickLink — Rotation heißt: neu erzeugen, deployen, alte Links sind sofort tot.
       filesSecretFile = ./../secrets/bricklink-files-secret.age;
-      # Token des Jupyter-Kernels. Wird von ZWEI Seiten gebraucht: der Sandbox-Container
-      # startet damit, und OpenWebUI authentifiziert sich damit (modules/openwebui.nix
-      # liest denselben agenix-Pfad).
+      # Token des Jupyter-Kernels; modules/openwebui.nix liest denselben agenix-Pfad.
       sandboxTokenFile = ./../secrets/bricklink-sandbox-token.age;
 
-      # Unter dieser Adresse liefert der nginx-Sidecar aus. Die Listener für beide
-      # chat-Hostnamen existieren bereits (charts/root-app/templates/gateway.yaml), es
-      # braucht also KEINE Chart-Änderung — nur die HTTPRoute unten. Pfad-Präfix statt
-      # eigenem Hostnamen, weil ein neuer Hostname einen neuen Listener UND ein neues
-      # Zertifikat gebraucht hätte (und das liegt im gepushten Chart-Repo).
+      # Pfad-Präfix auf den chat-Hostnamen statt eigenem Hostnamen: der bräuchte Listener
+      # und Zertifikat im gepushten Chart-Repo.
       filesHosts = [
         "chat.steinaberfein.de"
         "chat.mauritiusberger.de"
       ];
       filesPath = "/bricklink-exports/";
-      # Zweiter Präfix: Ergebnisse der Code-Sandbox. Getrennt von den Exporten, weil
-      # nginx pro Präfix genau ein Verzeichnis freigibt — /data selbst darf nie
-      # freigegeben werden, dort liegen state.db und catalog.db.
+      # Eigener Präfix, weil nginx pro Präfix genau ein Verzeichnis freigibt — /data selbst
+      # (state.db, catalog.db) darf nie freigegeben werden.
       filesWorkspacePath = "/bricklink-workspace/";
       filesBaseUrl = "https://${builtins.head filesHosts}";
 
@@ -474,8 +386,7 @@
           Restart = "on-failure";
           RestartSec = 15;
         };
-        # Wie bei meridian: ohne restartTriggers liefe der oneshot nach einer
-        # Token-Rotation nie wieder (RemainAfterExit + Unit kennt nur Pfade).
+        # Ohne restartTriggers liefe der oneshot nach einer Token-Rotation nie wieder.
         restartTriggers = [ credentialHash ];
         script = ''
                     set -euo pipefail
@@ -567,10 +478,7 @@
       services.k3s.manifests = lib.mkIf (config.services.k3s.role == "server") {
         bricklink-mcp.content = [
           {
-            # Katalogindex + Zustand (Kontingentzähler, Cache). 3Gi: der volle
-            # BrickLink-Katalog als SQLite mit FTS5 liegt bei ~300 MB, der Neubau
-            # braucht kurzzeitig das Doppelte (er schreibt nach catalog.db.new und
-            # tauscht erst am Ende atomar).
+            # 3Gi: Katalog-SQLite ~300 MB, der Neubau braucht kurz das Doppelte (atomarer Tausch).
             apiVersion = "v1";
             kind = "PersistentVolumeClaim";
             metadata = {
@@ -591,8 +499,7 @@
             };
             spec = {
               replicas = 1;
-              # Recreate, nicht RollingUpdate: das PVC ist ReadWriteOnce und der
-              # Katalogindex verträgt keine zwei Schreiber.
+              # Recreate: RWO-PVC, der Katalogindex verträgt keine zwei Schreiber.
               strategy.type = "Recreate";
               selector.matchLabels.app = "bricklink-mcp";
               template = {
@@ -602,6 +509,9 @@
                   annotations."checksum/credentials" = builtins.hashString "sha256" credentialHash;
                 };
                 spec = {
+                  # Keine Docker-Link-Variablen: k8s würde sonst z.B. BRICKLINK_MCP_PORT=tcp://… in
+                  # jeden Container schreiben — config.py liest denselben Namen als Zahl.
+                  enableServiceLinks = false;
                   securityContext = {
                     runAsUser = 1000;
                     runAsGroup = 1000;
@@ -625,17 +535,13 @@
                       emptyDir = { };
                     }
                     {
-                      # ⚠️ Das PVC von OpenWebUI, LESEND. Dort liegen die Dateien, die
-                      # jemand in den Chat hochlädt (`/data/uploads`), und ohne sie kann
-                      # die Sandbox kein hochgeladenes PDF ausfüllen. Beim
-                      # jupyter-Motor kopiert OpenWebUI NICHTS in die Sandbox (das
-                      # `/mnt/uploads` aus der pyodide-Welt ist reine Browser-IndexedDB)
-                      # — also holen wir uns die Dateien direkt.
-                      #
-                      # Zwei Pods am selben ReadWriteOnce-PVC gehen NUR, weil beide auf
-                      # demselben Node laufen (Single-Node-Cluster, local-path). Kommt
-                      # je ein zweiter Node dazu, bricht das — dann muss der Weg über
-                      # eine API laufen, nicht über den Mount.
+                      name = "insights-tmp";
+                      emptyDir = { };
+                    }
+                    {
+                      # ⚠️ OpenWebUI-PVC LESEND (Chat-Uploads): beim jupyter-Motor kopiert OpenWebUI nichts in
+                      # die Sandbox. Zwei Pods am selben RWO-PVC gehen NUR auf demselben Node — mit einem
+                      # zweiten Node bricht das.
                       name = "owui-uploads";
                       persistentVolumeClaim = {
                         claimName = "open-webui-data";
@@ -643,7 +549,93 @@
                       };
                     }
                   ];
+                  # Legt /data/insights als uid 1000 an, BEVOR der API-Container es per subPath
+                  # mountet — sonst erzeugt kubelet das Verzeichnis als root und der Sammler kann
+                  # nicht schreiben.
+                  initContainers = [
+                    {
+                      name = "insights-dir";
+                      image = img.image;
+                      imagePullPolicy = "IfNotPresent";
+                      command = [
+                        "/bin/mkdir"
+                        "-p"
+                        "/data/insights"
+                      ];
+                      volumeMounts = [
+                        {
+                          name = "data";
+                          mountPath = "/data";
+                        }
+                      ];
+                    }
+                  ];
                   containers = [
+                    {
+                      # API für die Browser-Erweiterung. KEINE Store-Credentials (kein envFrom), sieht nur
+                      # /data/insights. Anmeldung = OpenWebUI-Cookie, geprüft bei OpenWebUI.
+                      name = "insights-api";
+                      image = img.image;
+                      imagePullPolicy = "IfNotPresent";
+                      command = [ "/bin/bricklink-insights-api" ];
+                      ports = [ { containerPort = insightsPort; } ];
+                      env = [
+                        {
+                          name = "INSIGHTS_DB";
+                          value = "/data/insights/insights.db";
+                        }
+                        {
+                          name = "INSIGHTS_PORT";
+                          value = toString insightsPort;
+                        }
+                        {
+                          name = "INSIGHTS_PREFIX";
+                          value = lib.removeSuffix "/" insightsPath;
+                        }
+                        {
+                          name = "INSIGHTS_OPENWEBUI_URL";
+                          value = "http://open-webui.chat.svc.cluster.local:8080";
+                        }
+                        {
+                          name = "INSIGHTS_USERS";
+                          value = lib.concatStringsSep "," (
+                            lib.mapAttrsToList (email: slugs: "${email}=${lib.concatStringsSep "|" slugs}") insightsUsers
+                          );
+                        }
+                        {
+                          # Pro Nutzer und Tag; das harte Tagesbudget führt der MCP-Prozess.
+                          name = "INSIGHTS_ONDEMAND_PER_USER_DAY";
+                          value = "250";
+                        }
+                      ];
+                      volumeMounts = [
+                        {
+                          name = "data";
+                          mountPath = "/data/insights";
+                          subPath = "insights";
+                        }
+                        {
+                          name = "insights-tmp";
+                          mountPath = "/tmp";
+                        }
+                      ];
+                      readinessProbe = {
+                        httpGet = {
+                          path = "${insightsPath}healthz";
+                          port = insightsPort;
+                        };
+                        initialDelaySeconds = 3;
+                        periodSeconds = 10;
+                        failureThreshold = 6;
+                      };
+                      resources = {
+                        requests = {
+                          cpu = "10m";
+                          memory = "48Mi";
+                        };
+                        limits.memory = "192Mi";
+                      };
+                    }
                     {
                       name = "bricklink-mcp";
                       image = img.image;
@@ -653,15 +645,11 @@
                       envFrom = [ { secretRef.name = "bricklink-mcp-secrets"; } ];
                       env = [
                         {
-                          # Welche Shops es gibt, in dieser Reihenfolge. Der Server
-                          # liest daraus auch die Env-Präfixe der Credentials.
                           name = "BRICKLINK_STORES";
                           value = lib.concatMapStringsSep "," (s: "${s.slug}:${s.label}") stores;
                         }
                         {
-                          # Nutzer → Default-Shop. Greift nur, wenn OpenWebUI die
-                          # Nutzer-Header mitschickt; sonst verlangt jedes Tool eine
-                          # ausdrückliche Shop-Angabe.
+                          # Greift nur mit den OpenWebUI-Nutzer-Headern.
                           name = "BRICKLINK_USER_DEFAULTS";
                           value = lib.concatStringsSep "," (
                             lib.mapAttrsToList (identity: slug: "${identity}=${slug}") userDefaults
@@ -684,12 +672,47 @@
                           value = "/mcp";
                         }
                         {
-                          # 5000/Tag ist BrickLinks hartes Limit. Der Puffer ist
-                          # Absicht: ein Preis-Guide-Sweep über ein großes Inventar
-                          # wäre sonst das Tageslimit.
+                          # Anteil am BrickLink-Limit (5000/Tag, geteilt mit bricklink-data): _bricklink.nix.
                           name = "BRICKLINK_DAILY_BUDGET";
-                          value = "4000";
+                          value = toString shared.mcpBudget;
                         }
+                        {
+                          # Innerhalb des MCP-Budgets: On-Demand-Marktabrufe der Erweiterung,
+                          # kleiner Fallback-Crawl (nur ohne Feed), Rest bleibt dem Chat.
+                          name = "INSIGHTS_ONDEMAND_BUDGET";
+                          value = "500";
+                        }
+                        {
+                          name = "INSIGHTS_CRAWL_BUDGET";
+                          value = "150";
+                        }
+                        {
+                          name = "INSIGHTS_QUOTA_RESERVE";
+                          value = "300";
+                        }
+                        {
+                          name = "INSIGHTS_MARKET_FEED_URL";
+                          value = marketFeedUrl;
+                        }
+                      ]
+                      # Ein Kontingent für beide Dienste (Schalter in _bricklink.nix, setzt zugleich
+                      # bricklink-datas Budget hoch): jeder Store-API-Call fragt dort an (Notbudget
+                      # bei Ausfall), Bestellungen/Inventar/On-Demand-Markt liest der Sammler von dort.
+                      ++ lib.optionals shared.centralQuota [
+                        {
+                          name = "BRICKLINK_QUOTA_URL";
+                          value = "${dataApiUrl}/api/quota/acquire";
+                        }
+                        {
+                          name = "BRICKLINK_QUOTA_EMERGENCY";
+                          value = toString shared.mcpEmergencyBudget;
+                        }
+                        {
+                          name = "INSIGHTS_DATA_URL";
+                          value = dataApiUrl;
+                        }
+                      ]
+                      ++ [
                         {
                           name = "BRICKLINK_CATALOG_REFRESH_DAYS";
                           value = "7";
@@ -699,10 +722,7 @@
                           value = "/data";
                         }
                         {
-                          # Ohne das ruft FastMCP beim Start PyPI an und schreibt eine
-                          # „Update available"-Box ins Log (am 2026-08-27 im Pod-Log
-                          # gesehen). Ein Dienst, der sonst nur mit BrickLink redet, soll
-                          # nicht ungefragt nach draußen telefonieren.
+                          # Ohne das ruft FastMCP beim Start PyPI an.
                           name = "FASTMCP_CHECK_FOR_UPDATES";
                           value = "off";
                         }
@@ -711,8 +731,6 @@
                           value = "false";
                         }
                         {
-                          # Basis für die signierten Download-Links. Der MCP signiert
-                          # nur — ausgeliefert wird von nginx im Sidecar.
                           name = "BRICKLINK_FILES_BASE_URL";
                           value = filesBaseUrl;
                         }
@@ -725,9 +743,7 @@
                           value = filesWorkspacePath;
                         }
                         {
-                          # Eine Stunde. Lang genug, um den Link aufs Handy zu schicken,
-                          # kurz genug, dass ein versehentlich geteilter Link nicht
-                          # dauerhaft offen steht. Maximal erlaubt sind 1440 Minuten.
+                          # Eine Stunde: reicht fürs Handy, ein versehentlich geteilter Link bleibt nicht offen.
                           name = "BRICKLINK_FILES_TTL_MINUTES";
                           value = "60";
                         }
@@ -743,9 +759,7 @@
                         }
                       ];
                       readinessProbe = {
-                        # /health liegt AUSSERHALB der Auth-Middleware von FastMCP
-                        # (additional_http_routes werden nicht in RequireAuthMiddleware
-                        # gewickelt) — die Probe braucht deshalb keinen Token.
+                        # /health liegt außerhalb der FastMCP-Auth — die Probe braucht keinen Token.
                         httpGet = {
                           path = "/health";
                           port = 8081;
@@ -759,23 +773,12 @@
                           cpu = "25m";
                           memory = "128Mi";
                         };
-                        # 768Mi: im Normalbetrieb reichen ~100 MB, der
-                        # Katalog-Neubau parst den Part-Export im Stream und hält
-                        # zusätzlich SQLite-Puffer.
+                        # 768Mi: Normalbetrieb ~100 MB, der Katalog-Neubau braucht deutlich mehr.
                         limits.memory = "768Mi";
                       };
                     }
                     {
-                      # ── Dateiserver ────────────────────────────────────────────
-                      # Eigener Container, eigener Port, PVC NUR LESEND. Das ist der
-                      # einzige Teil dieses Pods, den das Internet erreicht — und er
-                      # kann nichts als Dateien aus /data/exports ausliefern, und das
-                      # nur mit gültiger Signatur.
-                      #
-                      # Warum kein zweiter Pod: das PVC ist ReadWriteOnce, zwei Pods
-                      # würden sich um den Mount streiten. Im selben Pod ist es
-                      # derselbe Mount — einmal schreibend für den MCP, einmal
-                      # lesend hier.
+                      # Einziger Teil des Pods, den das Internet erreicht: PVC nur lesend, nur signierte Links.
                       name = "files";
                       image = img.image;
                       imagePullPolicy = "IfNotPresent";
@@ -797,9 +800,6 @@
                           readOnly = true;
                         }
                         {
-                          # nginx braucht Schreibrechte für pid, Temp-Pfade und die
-                          # gerenderte Config. Eigener emptyDir, nicht der /tmp des
-                          # MCP-Containers.
                           name = "files-tmp";
                           mountPath = "/tmp";
                         }
@@ -822,11 +822,6 @@
                       };
                     }
                     {
-                      # ── Code-Sandbox ──────────────────────────────────────────
-                      # Jupyter-Kernel für OpenWebUIs Code-Interpreter. Ersetzt
-                      # pyodide (Browser): echtes Dateisystem, PDF-Bibliotheken,
-                      # matplotlib. Erreichbar NUR aus dem open-webui-Pod (CNP), und
-                      # nur mit Token.
                       name = "sandbox";
                       image = sandboxImg.image;
                       imagePullPolicy = "IfNotPresent";
@@ -842,9 +837,6 @@
                       ];
                       volumeMounts = [
                         {
-                          # Arbeitsverzeichnis: /data/workspace. Liegt im selben PVC wie
-                          # die BrickLink-Exporte, deshalb sind die Ergebnisse über
-                          # dieselben signierten Links abrufbar.
                           name = "data";
                           mountPath = "/data";
                         }
@@ -853,9 +845,7 @@
                           mountPath = "/tmp";
                         }
                         {
-                          # Chat-Uploads, lesend. Der Pfad ist bewusst /mnt/uploads:
-                          # so heißt es auch in der pyodide-Welt, und das Modell kennt
-                          # den Namen aus dem Prompt.
+                          # /mnt/uploads: den Namen kennt das Modell aus dem Prompt.
                           name = "owui-uploads";
                           mountPath = "/mnt/uploads";
                           subPath = "uploads";
@@ -863,13 +853,8 @@
                         }
                       ];
                       readinessProbe = {
-                        # TCP, nicht HTTP: jupyter-server verlangt den Token AUCH für
-                        # /api/status, und die kubelet-Probe hat keinen — das ergibt
-                        # ein dauerhaftes 403 und der Container wird nie ready (am
-                        # 2026-09-02 genau so gesehen). Den Token in die Probe zu
-                        # schreiben hieße, ihn im Manifest im Klartext zu führen.
-                        # Dass der Port hört, ist hier die ehrliche Aussage; die
-                        # Token-Prüfung übt OpenWebUI bei jedem Aufruf aus.
+                        # TCP statt HTTP: jupyter-server verlangt den Token auch für /api/status (→ 403, nie
+                        # ready), und der Token gehört nicht ins Manifest.
                         tcpSocket.port = 8888;
                         initialDelaySeconds = 5;
                         periodSeconds = 10;
@@ -880,10 +865,7 @@
                           cpu = "50m";
                           memory = "192Mi";
                         };
-                        # 1 GiB: pandas/matplotlib/pymupdf brauchen beim Import schon
-                        # ~200 MB, ein PDF-Rendering oder ein DataFrame über einen
-                        # Export kommt schnell dazu. Der Node hat 7,7 GiB, mehr wäre
-                        # gegenüber den anderen Pods unfair.
+                        # 1 GiB: pandas/matplotlib/pymupdf brauchen schon beim Import ~200 MB.
                         limits.memory = "1Gi";
                       };
                     }
@@ -908,11 +890,8 @@
                   targetPort = 8081;
                 }
                 {
-                  # Code-Sandbox. MUSS hier stehen: OpenWebUI verbindet sich auf
-                  # bricklink-mcp.chat.svc:8888, und ein Service liefert nur Ports, die
-                  # er auch deklariert — fehlt der Port, läuft die Verbindung ins Leere
-                  # (am 2026-09-02 als curl-Timeout gesehen, während die
-                  # CiliumNetworkPolicy längst 8888 erlaubte und der Kernel lief).
+                  # Code-Sandbox. MUSS hier stehen: ohne deklarierten Port läuft OpenWebUIs Verbindung
+                  # ins Leere.
                   name = "sandbox";
                   port = 8888;
                   targetPort = 8888;
@@ -921,12 +900,8 @@
             };
           }
           {
-            # Wie bei meridian: sobald eine CNP einen Endpoint selektiert, gilt für
-            # dessen Ingress Default-Deny. Nur open-webui darf also hinein — ein
-            # Wegwerf-Debug-Pod kommt an Max' Store-Credentials nicht heran.
-            # EGRESS bleibt offen: der Dienst spricht api.bricklink.com,
-            # www.bricklink.com und account.prod.member.bricklink.info, und eine
-            # FQDN-Allowlist würde bei jedem Umbau auf BrickLinks Seite lautlos brechen.
+            # Ingress-Default-Deny: nur open-webui darf hinein. Egress offen: eine FQDN-Allowlist auf
+            # die BrickLink-Hosts bräche bei jedem Umbau dort lautlos.
             apiVersion = "cilium.io/v2";
             kind = "CiliumNetworkPolicy";
             metadata = {
@@ -953,8 +928,7 @@
                           protocol = "TCP";
                         }
                         {
-                          # Code-Sandbox. Gleiche Quelle, gleiche Begründung: nur
-                          # open-webui darf einen Kernel starten.
+                          # Code-Sandbox: nur open-webui darf einen Kernel starten.
                           port = "8888";
                           protocol = "TCP";
                         }
@@ -963,21 +937,9 @@
                   ];
                 }
                 {
-                  # Der Dateiserver auf 8082 muss vom Gateway und von der
-                  # Readiness-Probe erreichbar sein.
-                  #
-                  # ⚠️ ZWEI Entities, und beide sind nötig:
-                  #   * `ingress` — die reservierte Identität des Gateway-API-Envoy.
-                  #     `host` allein genügt NICHT: cilium-envoy läuft zwar mit
-                  #     hostNetwork, sein weitergeleiteter Verkehr trägt aber die
-                  #     Ingress-Identität. Am 2026-08-27 nachgemessen: mit nur `host`
-                  #     antwortete das Gateway „503 upstream connect error", während
-                  #     ein curl vom Node selbst auf denselben Port 200 lieferte.
-                  #   * `host` — die kubelet-Probe kommt vom Node.
-                  #
-                  # Das ist die einzige Stelle, an der etwas anderes als open-webui
-                  # hereindarf — und sie führt ausschließlich auf nginx mit
-                  # Signaturprüfung, nicht auf den MCP.
+                  # Dateiserver (8082) für Gateway und Readiness-Probe. ⚠️ BEIDE Entities nötig:
+                  # `ingress` (Identität des Gateway-Envoy; `host` allein → 503) und `host` (kubelet-Probe).
+                  # Führt nur auf nginx mit Signaturprüfung, nie auf den MCP.
                   fromEntities = [
                     "ingress"
                     "host"
@@ -987,6 +949,11 @@
                       ports = [
                         {
                           port = "8082";
+                          protocol = "TCP";
+                        }
+                        {
+                          # Insights-API (eigener Container ohne Store-Credentials, Anmeldung per Chat-Cookie).
+                          port = toString insightsPort;
                           protocol = "TCP";
                         }
                       ];
@@ -1015,12 +982,26 @@
             };
           }
           {
-            # Öffentlicher Weg an die Export-Dateien: NUR dieses Pfad-Präfix, und nur
-            # mit signiertem, ablaufendem Link. `/mcp` bleibt unerreichbar — es ist ein
-            # anderer Port, und die CNP oben lässt vom Gateway ausschließlich 8082 zu.
-            #
-            # Pfad-Präfix-Routen haben in der Gateway-API Vorrang vor der `/`-Route von
-            # open-webui (längeres Präfix gewinnt), deshalb kollidiert das nicht.
+            apiVersion = "v1";
+            kind = "Service";
+            metadata = {
+              name = "bricklink-insights";
+              namespace = "chat";
+            };
+            spec = {
+              selector.app = "bricklink-mcp";
+              ports = [
+                {
+                  name = "http";
+                  port = insightsPort;
+                  targetPort = insightsPort;
+                }
+              ];
+            };
+          }
+          {
+            # Öffentlich NUR dieses Pfad-Präfix mit signiertem Link; `/mcp` ist ein anderer Port
+            # (CNP). Das längere Präfix gewinnt gegen die `/`-Route von open-webui.
             apiVersion = "gateway.networking.k8s.io/v1";
             kind = "HTTPRoute";
             metadata = {
@@ -1051,10 +1032,8 @@
                       };
                     }
                     {
-                      # ⚠️ Der zweite Präfix MUSS hier stehen. Fehlt er, greift die
-                      # `/`-Route von open-webui und liefert die SPA mit HTTP 200 —
-                      # was wie ein funktionierender Download aussieht, aber HTML ist
-                      # (am 2026-09-02 genau so in die Irre gelaufen).
+                      # ⚠️ Der zweite Präfix MUSS hier stehen, sonst liefert die `/`-Route von open-webui die
+                      # SPA mit 200 — sieht aus wie ein Download, ist aber HTML.
                       path = {
                         type = "PathPrefix";
                         value = filesWorkspacePath;
@@ -1065,6 +1044,23 @@
                     {
                       name = "bricklink-files";
                       port = 8082;
+                    }
+                  ];
+                }
+                {
+                  # Insights-API für die Erweiterung. Längeres Präfix als `/` → gewinnt gegen open-webui.
+                  matches = [
+                    {
+                      path = {
+                        type = "PathPrefix";
+                        value = insightsPath;
+                      };
+                    }
+                  ];
+                  backendRefs = [
+                    {
+                      name = "bricklink-insights";
+                      port = insightsPort;
                     }
                   ];
                 }

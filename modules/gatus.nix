@@ -1,51 +1,18 @@
 { inputs, self, ... }:
 {
-  # Gatus — Status-Seite und Totmann-Schalter für Cluster, NAS und Mac.
+  # Gatus steht bewusst außerhalb des überwachten Fehlerbereichs (Cluster, NAS,
+  # Mac). Kern sind `external-endpoints` mit `heartbeat`: ausbleibender Push = Alarm.
   #
-  # ── Warum überhaupt ────────────────────────────────────────────────────────
-  # Die Wächter, die es vorher gab, liefen alle IM überwachten Fehlerbereich:
-  #   • nas-alerts.nix meldete den NAS-Ausfall — vom NAS aus.
-  #   • nas-deadman.nix (Mac) prüfte nachts um 09:20 — nur bei offenem Deckel.
-  #     Am 2026-09-29 entfernt, nachdem der erste Gatus-Alarm per ntfy ankam.
-  # Beim NAS-Ausfall ab dem 05.09.2026 merkte es deshalb neun Tage lang niemand.
+  # Keine aktiven Checks ins Heimnetz: netcup ins netbird-Mesh zu holen (Setup-Key,
+  # Masquerade Pod → `wt0`) brächte nichts, was ein Heartbeat nicht liefert.
   #
-  # Gatus steht außerhalb von beidem. Entscheidend ist dabei nicht die hübsche
-  # Seite, sondern `external-endpoints` mit `heartbeat`: die Clients PUSHEN, und
-  # das Ausbleiben eines Push ist der Alarm. Damit ist Stille nicht mehr
-  # „vermutlich alles gut", sondern „meldepflichtig" — genau die Umkehrung, an
-  # der die alten Wächter gescheitert sind.
+  # Chat-Backends nicht direkt prüfen: ihre CiliumNetworkPolicies lassen nur
+  # open-webui zu (chat-e2e deckt sie ab). Direkt im Cluster geprüft wird nur, was
+  # weder Policy noch öffentlichen Weg hat; Öffentliches läuft übers Gateway.
   #
-  # ── Warum keine aktiven Checks ins Heimnetz ────────────────────────────────
-  # Erwogen und verworfen (Entscheidung 2026-09-28): netcup ins netbird-Mesh
-  # holen, um den NAS direkt anzupingen. Dafür hätte es einen Setup-Key von
-  # Lukas, ein weiteres Modul und die Masquerade-Frage Pod → `wt0` gebraucht —
-  # für eine Aussage, die ein Heartbeat aus dem Heimnetz heraus genauso gut
-  # liefert. Longhorn, der zweite Grund für das Mesh, ist mit derselben
-  # Entscheidung gestrichen: Backups werden gezogen, kurze Downtime ist okay.
-  #
-  # ── Warum die Chat-Backends nicht direkt geprüft werden ────────────────────
-  # searxng, qdrant, meridian, bricklink-mcp und mail-mcp liegen hinter je
-  # einer CiliumNetworkPolicy, die den Ingress auf open-webui einschränkt. Ein
-  # Check aus Namespace `monitoring` hieße, diese Policies aufzuweichen — für
-  # ein Monitoring-Nice-to-have. chat-e2e prüft sie ohnehin mit (Schritt 1:
-  # jedes Deployment in `chat` ready). Öffentliche Dienste laufen über den
-  # öffentlichen Weg durchs Gateway, also über genau die Strecke, die auch ein
-  # Nutzer nimmt. Das prüft nebenbei Gateway, TLS und DNS mit. Direkt im
-  # Cluster geprüft wird nur, was KEINE Policy hat (Namespace default,
-  # backup-store) und keinen öffentlichen Weg.
-  #
-  # ── Öffentliche Dienste kommen aus dem Gateway, nicht aus dieser Datei ─────
-  # Jeder HTTPS-Listener am Gateway default/main wird automatisch ein Check
-  # (Sidecar `discovery`, Wunsch 2026-10-19: „neue Apps gleich drin“). Die
-  # Listener stammen aus ZWEI Quellen — charts/root-app/templates/gateway.yaml
-  # (ArgoCD) und den nix-Modulen hier —, eine Liste in diesem Modul würde also
-  # zwangsläufig hinterherlaufen. Gatus liest /config als Verzeichnis
-  # (deepmerge, `endpoints` werden aneinandergehängt) und lädt bei geänderter
-  # mtime binnen 30 s neu; der Sidecar schreibt deshalb nur bei echter
-  # Änderung. Was hier noch steht, ist nur die Abweichung vom Standard-Check
-  # (`discovery.overrides`: anderer Pfad, strengere Bedingung, Name).
-  # Ein entfernter Listener verschwindet damit still von der Seite — gewollt:
-  # wer den Listener löscht, schaltet die App ab.
+  # Öffentliche Checks entstehen aus jedem HTTPS-Listener am Gateway default/main
+  # (Sidecar `discovery`; Listener kommen auch aus ArgoCD), hier stehen nur
+  # Abweichungen. Ein entfernter Listener verschwindet still von der Seite: gewollt.
   perSystem =
     { pkgs, system, ... }:
     {
@@ -85,10 +52,7 @@
           };
         };
 
-      # Liest die HTTPS-Listener von Gateway default/main über die k8s-API und
-      # schreibt daraus /out/discovered.yaml (JSON ist gültiges YAML). Läuft
-      # einmal als initContainer (`--once`, damit Gatus gleich mit allen
-      # Checks startet) und danach als Sidecar-Schleife.
+      # Schreibt /out/discovered.yaml als JSON (ist gültiges YAML).
       packages.gatus-discovery-image =
         let
           pkgsSnap = import inputs.nixpkgs {
@@ -204,20 +168,15 @@
         name = "main";
       };
 
-      # Standard-Check für jeden HTTPS-Listener und die Abweichungen davon.
-      # Name ist der Hostname, außer er sagt nicht, was dahinter läuft.
-      # `[STATUS] < 400` als Standard, weil Apps mit Login (grocy, paperless)
-      # auf / mit 302 antworten — das IST ihr gesunder Zustand.
+      # `[STATUS] < 400`, weil Apps mit Login (grocy, paperless) auf / mit 302
+      # antworten — das IST ihr gesunder Zustand.
       discoveryConfig = {
         group = "public";
         interval = "5m";
         conditions = [ "[STATUS] < 400" ];
-        # Hängt an JEDEN Check, auch an Overrides. CERTIFICATE_EXPIRATION fängt
-        # einen Fehler ab, den sonst NICHTS meldet: laut
-        # charts/root-app/templates/gateway.yaml ignoriert cert-manager die
-        # Gateway-Annotation STILL, wenn `gatewayAPI.enabled` fehlt — kein
-        # Fehler, nur nie ein Zertifikat. 240h Vorlauf reicht für zwei
-        # Renewal-Versuche von Let's Encrypt.
+        # Hängt an JEDEN Check, auch an Overrides: fehlt `gatewayAPI.enabled`,
+        # ignoriert cert-manager die Gateway-Annotation STILL, und sonst meldet
+        # das nichts. 240h Vorlauf reicht für zwei Renewal-Versuche.
         extraConditions = [ "[CERTIFICATE_EXPIRATION] > 240h" ];
         # Gatus kann sein eigenes Fehlen nicht melden.
         exclude = [ host ];
@@ -243,27 +202,17 @@
             path = "/healthz";
             conditions = [ "[STATUS] == 200" ];
           };
-          # Dieselbe Route wie die readinessProbe im Chart
-          # (not-just-a-developer.com, deploy/chart/templates/deployment.yaml).
-          # Stand 2026-10-19 steht ghostfolio auf replicas 0 → bewusst rot,
-          # solange es aus ist (auf Wunsch trotzdem aufgenommen). `alert =
-          # false`: sichtbar, aber kein ntfy (Wunsch 2026-10-20) — für einen
-          # absichtlich abgeschalteten Dienst ist jeder Alarm Rauschen. Wird
-          # ghostfolio wieder hochgefahren, diese Zeile entfernen.
+          # ghostfolio steht absichtlich auf replicas 0: sichtbar rot, aber kein
+          # ntfy. Wird es wieder hochgefahren, `alert = false` entfernen.
           "ghostfolio.mauritiusberger.de" = {
             path = "/api/v1/health";
             conditions = [ "[STATUS] == 200" ];
             alert = false;
           };
         }
-        # Kurz-Adressen auf Lukas' Dienste (charts/root-app/templates/redirects.yaml):
-        # hier läuft kein Backend, nur ein 302 am Gateway. Geprüft wird GENAU
-        # das — Redirect + Zertifikat —, nicht das Ziel: Lukas' Server ist
-        # nicht unserer, und dass er fehlt, ist kein Alarm für diese Seite.
-        # Dass sich der Check lohnt, zeigte der erste Tag: die HTTPS-Route
-        # antwortete wegen `scheme: https` mit 404 (Commit c94db01).
-        # Neue Kurz-Adressen hier eintragen, sonst folgt der Standard-Check
-        # dem Redirect und prüft Lukas' Dienst mit.
+        # Kurz-Adressen auf Lukas' Dienste (nur ein 302 am Gateway): geprüft werden
+        # Redirect + Zertifikat, nicht das fremde Ziel. Neue Kurz-Adressen hier
+        # eintragen, sonst folgt der Standard-Check dem Redirect.
         //
           lib.genAttrs
             [
@@ -279,7 +228,8 @@
       };
       discoveryJson = builtins.toJSON discoveryConfig;
 
-      # Einmal als initContainer (`--once`), einmal als Sidecar — gleiche Mounts.
+      # Einmal als initContainer (`--once`: Gatus startet gleich mit allen
+      # Checks), einmal als Sidecar — gleiche Mounts.
       discoveryContainer =
         extra:
         {
@@ -304,8 +254,6 @@
               value = "/out";
             }
             {
-              # Ein neuer Listener ist nach spätestens 60 s + 30 s (Gatus'
-              # mtime-Poll) auf der Seite.
               name = "INTERVAL";
               value = "60";
             }
@@ -341,11 +289,11 @@
       tokenNasFile = ../secrets/gatus-token-nas.age;
       tokenMacFile = ../secrets/gatus-token-mac.age;
       tokenClusterFile = ../secrets/gatus-token-cluster.age;
+      tokenRouterFile = ../secrets/gatus-token-mschuett-router.age;
       tokenLabFile = ../secrets/gatus-token-lab.age;
 
-      # ⚠️ `''${VAR}` ist Gatus' eigene Env-Substitution, KEINE nix-Interpolation.
-      # Deshalb hier escaped — im gerenderten YAML steht `${VAR}`, und Gatus
-      # ersetzt es beim Start aus der Pod-Umgebung (envFrom, Secret).
+      # ⚠️ `''${VAR}` ist Gatus' eigene Env-Substitution (beim Start aus envFrom),
+      # KEINE nix-Interpolation — deshalb escaped.
       configYaml = ''
         # Verlauf überlebt einen Pod-Neustart; ohne das stünde nach jedem Deploy
         # eine leere Historie da und man könnte "war das schon gestern rot?"
@@ -427,6 +375,163 @@
             alerts:
               - type: ntfy
                 description: "bricklink-mcp: Export-Download (chat.steinaberfein.de/bricklink-exports) antwortet nicht"
+
+          # ── alibaba-dresden.de (Restaurant-Website bei KCS/Plesk, kein Pod hier) ──
+          # Erreichbarkeit von außen, Formular-API und die eigene Nutzungsstatistik „Puls“
+          # (PHP + SQLite bei KCS, Quelle ~/projects/alibaba/website/src/php/puls). /api/puls
+          # rechnet bei jeder Abfrage die Anomalie-Prüfungen und lässt netcup über seine IP
+          # ohne Token zu (PULS_ALLOW_IPS) — kein Geheimnis beim Webhoster nötig. Je Prüfung
+          # ein Endpoint, damit der Alarm seine Ursache im Namen trägt.
+          - name: website
+            group: alibaba-dresden.de
+            url: https://alibaba-dresden.de/
+            interval: 2m
+            conditions:
+              - "[STATUS] == 200"
+              - "[BODY] == pat(*Ali Baba*)"
+              - "[RESPONSE_TIME] < 4000"
+              - "[CERTIFICATE_EXPIRATION] > 240h"
+            alerts:
+              - type: ntfy
+                description: "alibaba-dresden.de antwortet nicht (KCS) – Gäste sehen keine Website"
+
+          - name: speisekarte
+            group: alibaba-dresden.de
+            url: https://alibaba-dresden.de/speisekarte/
+            interval: 10m
+            conditions:
+              - "[STATUS] == 200"
+              - "[BODY] == pat(*Speisekarte*)"
+            alerts:
+              - type: ntfy
+                description: "alibaba-dresden.de/speisekarte/ fehlt oder ist kaputt"
+
+          # www → Hauptdomain per 301; geprüft werden Redirect und das www-Zertifikat.
+          - name: www-weiterleitung
+            group: alibaba-dresden.de
+            url: https://www.alibaba-dresden.de/
+            interval: 30m
+            client:
+              ignore-redirect: true
+            conditions:
+              - "[STATUS] == 301"
+              - "[CERTIFICATE_EXPIRATION] > 240h"
+            alerts:
+              - type: ntfy
+                description: "www.alibaba-dresden.de: Weiterleitung oder Zertifikat kaputt"
+
+          # Die PHP-Formular-API; `config` = alibaba-app/config.env gefunden (Mail-Einstellungen).
+          - name: formular-api
+            group: alibaba-dresden.de
+            url: https://alibaba-dresden.de/api/health
+            interval: 5m
+            conditions:
+              - "[STATUS] == 200"
+              - "[BODY].ok == true"
+              - "[BODY].config == true"
+            alerts:
+              - type: ntfy
+                description: "Reservierungsformular (PHP bei KCS) antwortet nicht oder config.env fehlt – keine Online-Anfragen"
+
+          # DNS liegt bei KCS (ns1/ns2.kcs-netz.de), Änderungen nur per Ticket — eine
+          # verschwundene oder umgebogene Adresse soll trotzdem sofort auffallen.
+          - name: dns
+            group: alibaba-dresden.de
+            url: "1.1.1.1"
+            interval: 30m
+            dns:
+              query-name: alibaba-dresden.de
+              query-type: A
+            conditions:
+              - "[DNS_RCODE] == NOERROR"
+              - "[BODY] == 188.40.115.103"
+            alerts:
+              - type: ntfy
+                description: "DNS alibaba-dresden.de zeigt nicht mehr auf KCS (188.40.115.103)"
+
+          - name: statistik
+            group: alibaba-dresden.de
+            url: https://alibaba-dresden.de/api/puls
+            interval: 10m
+            conditions:
+              - "[STATUS] == 200"
+              - "[BODY].db.ok == true"
+              # tägliche Sicherung neben der Datenbank (alibaba-app/puls-backup, 14 Tage) jünger als 2 Tage
+              - "[BODY].backup.ok == true"
+            alerts:
+              - type: ntfy
+                description: "Nutzungsstatistik (Puls) bei KCS: antwortet nicht, Datenbank kaputt oder tägliche Sicherung ausgeblieben"
+
+          # Dashboard-Subdomain (Plesk-Docroot alibaba-2026/public_html/stats): ohne Sitzung leitet
+          # sie zu Kanidm um (302) — das beweist PHP, Datenbank und OIDC-Discovery. Dazu ihr
+          # eigenes Let's-Encrypt-Zertifikat.
+          - name: dashboard
+            group: alibaba-dresden.de
+            url: https://stats.alibaba-dresden.de/
+            interval: 30m
+            client:
+              ignore-redirect: true
+            conditions:
+              - "[STATUS] == 302"
+              - "[CERTIFICATE_EXPIRATION] > 240h"
+            alerts:
+              - type: ntfy
+                description: "stats.alibaba-dresden.de: Statistik-Dashboard oder sein Zertifikat kaputt"
+
+          # Stille: 3 h kein Seitenaufruf in den aktiven Stunden, obwohl die letzten
+          # Wochen um diese Zeit welche kamen (greift erst nach 7 Tagen Daten).
+          - name: besucherfluss
+            group: alibaba-dresden.de
+            url: https://alibaba-dresden.de/api/puls
+            interval: 10m
+            conditions:
+              - "[BODY].traffic.ok == true"
+            alerts:
+              - type: ntfy
+                description: "alibaba-dresden.de: seit 3 h keine Besucher, sonst um diese Zeit schon – Website oder Statistik gestört?"
+
+          - name: ansturm
+            group: alibaba-dresden.de
+            url: https://alibaba-dresden.de/api/puls
+            interval: 10m
+            conditions:
+              - "[BODY].spike.ok == true"
+            alerts:
+              - type: ntfy
+                description: "alibaba-dresden.de: ungewöhnlich viele Aufrufe oder Bot-Zugriffe (Details: stats.alibaba-dresden.de/?v=zustand)"
+
+          - name: js-fehler
+            group: alibaba-dresden.de
+            url: https://alibaba-dresden.de/api/puls
+            interval: 10m
+            conditions:
+              - "[BODY].errors.ok == true"
+            alerts:
+              - type: ntfy
+                description: "alibaba-dresden.de: JavaScript-Fehler bei vielen Besuchern (Details: stats.alibaba-dresden.de)"
+
+          # Jede gescheiterte Mail ist eine verlorene Reservierung → Schwelle 1.
+          - name: anfragen
+            group: alibaba-dresden.de
+            url: https://alibaba-dresden.de/api/puls
+            interval: 10m
+            conditions:
+              - "[BODY].forms.ok == true"
+            alerts:
+              - type: ntfy
+                failure-threshold: 1
+                description: "alibaba-dresden.de: Reservierungs-/Anfrage-Mail scheitert – Anfragen gehen verloren (Plesk → Protokolle)"
+
+          - name: "404"
+            group: alibaba-dresden.de
+            url: https://alibaba-dresden.de/api/puls
+            interval: 10m
+            conditions:
+              - "[BODY].notfound.ok == true"
+            alerts:
+              - type: ntfy
+                failure-threshold: 1
+                description: "alibaba-dresden.de: eine Seite wird oft nicht gefunden (404) – kaputter Link?"
 
           # ── Azure-Lab (nix-config/lab, eigener Cluster, eigenes Gateway) ───
           # Für die Discovery unsichtbar. /ping beantwortet oauth2-proxy selbst,
@@ -615,6 +720,22 @@
                 failure-threshold: 3
                 description: "Velux-Rollladen-Hub (ESPHome) nicht erreichbar"
 
+          # Wöchentlicher Speedport-Neustart (Mo 04:00), Nachweis vom NAS
+          # (nix-config/homelab/modules/features/nas-speedport-reboot.nix): täglich
+          # 10:00 success=true, solange der letzte BELEGTE Neustart ≤ 8 Tage her ist,
+          # sonst success=false mit Alter → sofort Alarm. 36h = ein verpasster
+          # Tagespush plus Luft; schweigt der NAS ganz, meldet ohnehin home_nas.
+          - name: speedport-reboot
+            group: home
+            token: ''${GATUS_TOKEN_NAS}
+            heartbeat:
+              interval: 36h
+            alerts:
+              - type: ntfy
+                failure-threshold: 1
+                success-threshold: 1
+                description: "Router (Speedport) seit über 8 Tagen nicht nachweislich neu gestartet"
+
           # Die beiden restic-Ziele des Macs, gepusht vom Wrapper in
           # nix-config/base/modules/restic.nix — success=true nur bei rc=0.
           # Lauf ist täglich um 03:00.
@@ -718,6 +839,26 @@
                 success-threshold: 1
                 description: "NAS-Pull der velero-Backups fehlgeschlagen oder seit 30+ h still"
 
+          # Max' Router (GL-MT3000, nix-config/mschuett/hosts/mschuett-router).
+          # Cron pusht alle 2 min; ein Push kommt nur an, wenn Router, LAN-Uplink
+          # per Richtfunk UND der Internetanschluss der Freundin laufen. Stille
+          # heißt also „Max ist offline" — welches der drei Glieder, sagt der
+          # Alarm nicht (dafür bräuchte es eine Prüfung von innen).
+          #
+          # 10m statt 2m wie beim NAS: auf dem Router läuft watchcat und startet
+          # das WAN nach 10 min ohne Internet neu. Der Alarm soll erst kommen,
+          # wenn diese Selbstheilung nicht gereicht hat, nicht bei jedem
+          # Funk-Aussetzer. Effektiv Alarm nach 10–20 min Stille.
+          - name: router
+            group: mschuett
+            token: ''${GATUS_TOKEN_MSCHUETT_ROUTER}
+            heartbeat:
+              interval: 10m
+            alerts:
+              - type: ntfy
+                failure-threshold: 1
+                description: "Max' Router meldet sich nicht (Router, Richtfunk oder Internet der Freundin weg)"
+
           # Persönlicher Assistent (nix-config docs/superpowers/specs/2026-12-05-persoenlicher-assistent-design.md §4.8).
           # Macs pushen per launchd alle 5 min (base/_memwatch.sh, Rolle client) – OHNE Heartbeat: ein schlafender
           # Mac pusht nicht und soll nicht alarmieren. Der NAS pusht alle 60 s (Rolle server) mit Heartbeat.
@@ -790,13 +931,43 @@
         gatus-token-nas.file = tokenNasFile;
         gatus-token-mac.file = tokenMacFile;
         gatus-token-cluster.file = tokenClusterFile;
+        gatus-token-mschuett-router.file = tokenRouterFile;
         gatus-token-lab.file = tokenLabFile;
       };
 
-      # agenix → k8s-Secret, gleiches Muster wie modules/searxng.nix. Die Werte
-      # landen als Umgebung im Pod (envFrom) und werden von Gatus' eigener
-      # Env-Substitution in die Config eingesetzt — kein Secret im nix-Store,
-      # keins in der ConfigMap.
+      # Tagesbericht alibaba-dresden.de: gestern im Vergleich zum Schnitt derselben Wochentage
+      # (Besucher, Anfragen, Anruf-Klicks, Top-Seiten/Quellen; montags Wochenbilanz), über
+      # denselben ntfy-Kanal wie die Alarme, aber leise (Priorität 2). Den Text rechnet KCS
+      # (/api/puls?report=1, netcup per IP freigegeben), hier wird nur zugestellt.
+      systemd.services.alibaba-bericht = lib.mkIf (config.services.k3s.role == "server") {
+        description = "Tagesbericht alibaba-dresden.de (Nutzungsstatistik) per ntfy";
+        after = [ "network-online.target" ];
+        wants = [ "network-online.target" ];
+        path = [ pkgs.curl ];
+        serviceConfig = {
+          Type = "oneshot";
+          DynamicUser = true;
+          LoadCredential = "topic:${config.age.secrets.gatus-ntfy-topic.path}";
+        };
+        script = ''
+          set -euo pipefail
+          text=$(curl -sSf --max-time 60 'https://alibaba-dresden.de/api/puls?report=1')
+          curl -sSf --max-time 30 -o /dev/null \
+            -H 'Title: Ali Baba - Website gestern' -H 'Tags: bar_chart' -H 'Priority: 2' \
+            -H 'Click: https://stats.alibaba-dresden.de/' \
+            --data-binary "$text" "https://ntfy.sh/$(cat "$CREDENTIALS_DIRECTORY/topic")"
+        '';
+      };
+      systemd.timers.alibaba-bericht = lib.mkIf (config.services.k3s.role == "server") {
+        wantedBy = [ "timers.target" ];
+        timerConfig = {
+          OnCalendar = "*-*-* 08:30:00 Europe/Berlin";
+          Persistent = true;
+          RandomizedDelaySec = "5m";
+        };
+      };
+
+      # agenix → k8s-Secret → envFrom: kein Secret im nix-Store, keins in der ConfigMap.
       systemd.services.gatus-secrets = lib.mkIf (config.services.k3s.role == "server") {
         description = "monitoring/gatus-secrets aus agenix rendern";
         after = [ "k3s.service" ];
@@ -820,6 +991,7 @@
           (builtins.hashFile "sha256" tokenNasFile)
           (builtins.hashFile "sha256" tokenMacFile)
           (builtins.hashFile "sha256" tokenClusterFile)
+          (builtins.hashFile "sha256" tokenRouterFile)
           (builtins.hashFile "sha256" tokenLabFile)
         ];
         script = ''
@@ -839,6 +1011,7 @@
           printf '%s' "$(cat ${config.age.secrets.gatus-token-nas.path})" > "$tmp/GATUS_TOKEN_NAS"
           printf '%s' "$(cat ${config.age.secrets.gatus-token-mac.path})" > "$tmp/GATUS_TOKEN_MAC"
           printf '%s' "$(cat ${config.age.secrets.gatus-token-cluster.path})" > "$tmp/GATUS_TOKEN_CLUSTER"
+          printf '%s' "$(cat ${config.age.secrets.gatus-token-mschuett-router.path})" > "$tmp/GATUS_TOKEN_MSCHUETT_ROUTER"
           printf '%s' "$(cat ${config.age.secrets.gatus-token-lab.path})" > "$tmp/GATUS_TOKEN_LAB"
 
           out=$(k3s kubectl create secret generic gatus-secrets -n ${ns} \
@@ -847,6 +1020,7 @@
             --from-file="$tmp/GATUS_TOKEN_NAS" \
             --from-file="$tmp/GATUS_TOKEN_MAC" \
             --from-file="$tmp/GATUS_TOKEN_CLUSTER" \
+            --from-file="$tmp/GATUS_TOKEN_MSCHUETT_ROUTER" \
             --from-file="$tmp/GATUS_TOKEN_LAB" \
             --dry-run=client -o yaml | k3s kubectl apply -f -)
           echo "$out"
@@ -897,9 +1071,8 @@
             };
             data."discovery.json" = discoveryJson;
           }
-          # Leserecht auf GENAU ein Objekt: das Gateway. Kein list/watch, keine
-          # Secrets, kein anderer Namespace. Das Token bekommt nur der
-          # discovery-Container (projected volume unten), nicht Gatus selbst.
+          # Leserecht auf GENAU ein Objekt, das Gateway: kein list/watch, keine
+          # Secrets, kein anderer Namespace.
           {
             apiVersion = "v1";
             kind = "ServiceAccount";
@@ -946,10 +1119,7 @@
             ];
           }
           {
-            # local-path, nicht Longhorn — das ist am 2026-09-28 gestrichen
-            # worden. Ein Verlust dieses Volumes kostet die Historie, sonst
-            # nichts: Konfiguration kommt aus dem Flake, der Zustand aus den
-            # nächsten Checks.
+            # Ein Verlust kostet nur die Historie; die Config kommt aus dem Flake.
             apiVersion = "v1";
             kind = "PersistentVolumeClaim";
             metadata = {
@@ -982,7 +1152,8 @@
                 spec = {
                   enableServiceLinks = false;
                   serviceAccountName = "gatus";
-                  # Token nur per projected volume an den discovery-Container.
+                  # Token nur per projected volume an den discovery-Container,
+                  # nicht an Gatus selbst.
                   automountServiceAccountToken = false;
                   securityContext = {
                     runAsUser = 1000;
@@ -991,8 +1162,6 @@
                   };
                   volumes = [
                     {
-                      # /config: Gatus liest das Verzeichnis. Darin
-                      # discovered.yaml (Sidecar) und static/ (ConfigMap).
                       name = "config";
                       emptyDir = { };
                     }
@@ -1048,9 +1217,8 @@
                       volumeMounts = [
                         {
                           # NICHT readOnly: runc legt den Mountpoint für
-                          # /config/static IN diesem Volume an, und auf einem
-                          # ro-Bind scheitert das ("make mountpoint …: read-only
-                          # file system", 2026-10-19). Gatus schreibt hier nichts.
+                          # /config/static IN diesem Volume an, auf einem ro-Bind
+                          # scheitert das. Gatus schreibt hier nichts.
                           name = "config";
                           mountPath = "/config";
                         }
@@ -1124,10 +1292,8 @@
               namespace = ns;
             };
             spec = {
-              # sectionName: nur an den HTTPS-Listener. Der Listener selbst kommt
-              # aus charts/root-app/templates/gateway.yaml und damit über ArgoCD
-              # — andere Quelle, anderer Zeitpunkt. Erst der Listener, dann das
-              # hier, sonst hängt die Route ins Leere.
+              # Der Listener kommt per ArgoCD (charts/root-app/templates/gateway.yaml):
+              # erst ihn ausrollen, sonst hängt die Route ins Leere.
               parentRefs = [
                 {
                   name = "main";
@@ -1150,9 +1316,7 @@
             };
           }
           {
-            # :80 → 301. Gleiche Begründung wie bei chat.steinaberfein.de: der
-            # ACME-Solver matcht den exakten Challenge-Pfad und gewinnt die
-            # Gateway-API-Präzedenz gegen dieses Prefix-`/`.
+            # :80 → 301; kollidiert nicht mit dem ACME-Solver (s. openwebui.nix).
             apiVersion = "gateway.networking.k8s.io/v1";
             kind = "HTTPRoute";
             metadata = {

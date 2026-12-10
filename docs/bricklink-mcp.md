@@ -409,6 +409,71 @@ BrickStore 2026.7.1 hat außerdem einen **eigenen MCP-Server** (`src/mcp-server/
 der aber nur Katalog und offene Dokumente kann, keine Bestellungen, und in einer
 Desktop-Qt-App lebt.
 
+## Insights: Verkaufs-Score pro Teil (Chat + Browser-Erweiterung)
+
+**Ziel (2026-11-28):** Max sieht beim normalen Stöbern auf bricklink.com zu jedem Teil, wie
+gut es sich bei ihm und am Markt verkauft, und fragt im Chat nach Top 10, Nachkaufen,
+Ladenhütern. Code: `pkgs/bricklink-mcp/bricklink_mcp/insights/`, Erweiterung:
+`pkgs/bricklink-insights-extension/`, Modul: `modules/bricklink-insights-extension.nix`.
+
+```
+bricklink-mcp-Pod
+ ├ bricklink-mcp   Sammler-Thread → /data/insights/insights.db  (+ 7 Chat-Tools)
+ │                 Bestellungen/Inventar: Store API · Markt: Feed von bricklink-data + On-Demand
+ └ insights-api    :8083, KEINE Store-Credentials, sieht nur /data/insights
+        ▲  /bricklink-insights/ auf chat.steinaberfein.de (HTTPRoute, CNP ingress/host)
+        │  Bearer = OpenWebUI-Cookie `token`, geprüft per GET open-webui/api/v1/auths/
+ Erweiterung (Firefox/Chrome): Badges + Tooltip auf Listen, Panel auf Detail-/Preis-Guide-
+ seiten, Set-Zusammenfassung auf Setinventaren, Popup mit Top 10/Nachkaufen/Ladenhüter
+```
+
+- **Daten:** Bestellungen über `GET /orders` (offen+abgelegt) + Positionen nur für neue
+  Bestellungen; PURGED-Bestellungen haben bei BrickLink keine Positionen mehr (SteinAberFein:
+  1.044 Bestellungen, 120 mit Positionen, ab 2024-08). Inventar `GET /inventories` (1 Request).
+  Web-Exporte ergänzen nur (DATELASTSOLD, ältere Historie) — der Sync läuft ohne Web-Token.
+  Keine Käuferdaten in der DB.
+- **Markt:** Preis-Guide sold+stock je Item/Farbe/Zustand. `price_detail` enthält ALLE
+  Einzelverkäufe der letzten 6 Monate (3023 schwarz: 19.000 Zeilen, 3 MB) plus Nachzügler aus
+  Jahren davor → Filter auf 183 Tage, Monatsaggregate. Massen-Crawl macht **bricklink-data**
+  (`/api/market/rows`, stündlich gepollt), hier nur On-Demand (Detailseite offen, Daten
+  > 24 h) und ein kleiner Fallback-Crawl, solange der Feed 48 h nichts liefert.
+- **Budget:** `_bricklink.nix` teilt die 5000 Calls/Tag: MCP 1000 (davon On-Demand ≤ 500,
+  Fallback ≤ 150, ≥ 300 Rest für den Chat), bricklink-data 2800. Verbrauch steht in der DB,
+  übersteht also Neustarts.
+- **Score 0–100** (`insights/score.py`): eigene Velocity (Bestellzeilen, Halbwertszeit 180 T,
+  log, Anker P99) × Vertrauen n/(n+3) + Marktnachfrage (Verkäufe 6 M, log) + geglätteter
+  Sell-Through + Umsatz je Verkauf. ≥65 gut, 40–64 mittel, <40 schwach; `score_basis` sagt,
+  worauf er beruht. **Signale:** nachkaufen, ausverkauft, ladenhueter (>1 J kein Verkauf),
+  marktrenner (gefragt, nicht im Lager), teuer/guenstig (eigener Preis vs. Markt-Ø).
+- **Chat-Tools:** `sales_top`, `item_insights`, `insights_signals`, `sales_trends`,
+  `sales_overview`, `partout_check`, `insights_status` — lesen nur die DB, kein Kontingent
+  (außer `item_insights` beim Nachladen von Marktdaten).
+- **Wer darf:** `insightsUsers` in `modules/bricklink-mcp.nix` (OpenWebUI-E-Mail → Shops).
+
+**Firefox bei Max:** Release-Firefox nimmt nur signierte Add-ons. Zwei Stufen, beide in
+`nix-config/mschuett/modules/apps.nix` und rein dateigesteuert:
+1. *Übergang (unsigniert):* liegt `_bricklink-insights-unsigned.xpi` neben dem Modul (und kein
+   signiertes), bekommt der Laptop zusätzlich **Firefox ESR** + Panel-Starter „BrickLink
+   (Insights)"; die gemeinsame /etc-Policy installiert das XPI dort zwangsweise und sperrt
+   `xpinstall.signatures.required=false` (Release-Firefox ignoriert beides). ESR nimmt ein
+   eigenes Profil — Max meldet sich dort einmal im Chat an. Auf der Builder-VM mit nixpkgs-ESR
+   153.7 geprüft: Erweiterung läuft auf bricklink.com. ⚠️ /etc/firefox/policies hat unter Linux
+   Vorrang vor der Paket-Policy — deshalb steht der Eintrag in der gemeinsamen Policy.
+   Neues unsigniertes XPI: `nix build .#bricklink-insights-extension` → dorthin kopieren.
+2. *Endzustand (signiert):* `nix run .#sign-bricklink-insights` (aus `mschuett-lab/`) signiert
+   bei AMO als „unlisted" (Zugang in `secrets/amo-api-key.age`, `version` im Manifest vorher
+   hochzählen) und legt `_bricklink-insights.xpi` ab → Erweiterung im normalen Firefox, ESR und
+   Starter entfallen automatisch.
+Ausrollen jeweils: `git add`, dann `nix run ./mschuett#deploy-diff` / `#deploy-switch`, sobald
+Max' Laptop online ist.
+Chrome: `chrome://extensions` → Entwicklermodus → „Entpackt laden" auf `extension/`.
+
+**Tests:** Unit `tests/test_insights.py` (im nix-checkPhase). E2E gegen die echte API mit
+Test-DB: `nix develop .#bricklink-insights-e2e -c python pkgs/bricklink-insights-extension/tests/e2e.py`
+— Chromium auf echten, minimierten Seiten-Fixtures, optional Max' eingeloggte eigene Seiten
+(`E2E_BL_PROFILE`, `E2E_BL_ORDER`), Firefox (geckodriver, temporär installiert) auf den
+ECHTEN bricklink.com-Seiten. `tests/e2e_live.py` prüft Produktion mit einem echten Chat-Login.
+
 ## Schreibrechte: absichtlich zwei Übergänge
 
 `guards.py` erlaubt genau:

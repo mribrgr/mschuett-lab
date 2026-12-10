@@ -48,6 +48,9 @@ class StoreApi:
         self._session = requests.Session()
         self._session.headers["User-Agent"] = cfg.user_agent
         self._signature_type = "AUTH_HEADER"
+        # Kontingent-Buchung vor jedem Call; server.py setzt hier CentralQuota.acquire ein,
+        # wenn BRICKLINK_QUOTA_URL gesetzt ist (ein Zähler mit bricklink-data).
+        self.quota_acquire = state.spend
 
     @property
     def store(self) -> Store:
@@ -80,7 +83,7 @@ class StoreApi:
             )
         params = {k: v for k, v in (params or {}).items() if v is not None}
         url = BASE + path
-        self._state.spend(self._store.slug)
+        self.quota_acquire(self._store.slug)
         resp = self._session.request(
             method, url, params=params, json=json_body, auth=self._auth(), timeout=60
         )
@@ -89,7 +92,7 @@ class StoreApi:
         # einmalig umschalten statt am Auth-Header zu verzweifeln.
         if resp.status_code == 401 and self._signature_type == "AUTH_HEADER":
             self._signature_type = "QUERY"
-            self._state.spend(self._store.slug)
+            self.quota_acquire(self._store.slug)
             resp = self._session.request(
                 method, url, params=params, json=json_body, auth=self._auth(), timeout=60
             )

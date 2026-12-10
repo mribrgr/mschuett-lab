@@ -1331,11 +1331,12 @@ def test_sellers() -> None:
     first = sellers.ingest(ctx, de, T0, 200, 4000, gzip.compress(country_html([("a", "Shop A", 100), ("b", "Shop B", 50), ("c", "Shop C", 30)])))
     assert first["ok"] and first["changes"] == 0, first  # erster Stand: Ausgangsbasis
     sellers.ingest(ctx, "/browseStores.asp?countryID=LU&groupState=Y", T0, 200, 900, country_html([("l", "Lux", 7)]))
-    # Kapazität reicht (2 Länder): beide im Wunsch-Takt.
-    assert sellers.intervals(ctx, T0) == {"DE": 900, "LU": 900}, sellers.intervals(ctx, T0)
+    # Ein Abrufer, 60 s Abstand: 54 Abrufe/h. Erst DE (4/h), dann LU stündlich, der Rest wieder nach DE.
+    iv = sellers.intervals(ctx, T0)
+    assert iv["LU"] == 3600 and abs(iv["DE"] - 3600 / 53) < 0.01, iv
     idle = sellers.next_path(ctx, T0 + 60)
-    assert idle["path"] is None and 800 <= idle["wait"] <= 840, idle  # alles frisch: in ~14 min wieder
-    assert idle["pace"] == 0.8 * 900 / 2  # Abrufe über das Intervall verteilt (2 Länder mit Shops)
+    assert idle["path"] is None and 5 <= idle["wait"] <= 10, idle  # DE in ~8 s wieder fällig
+    assert idle["pace"] == 60  # Mindestabstand je Ausgang ohne gelernte Grenze
     assert sellers.next_path(ctx, T1)["path"] == de  # 15 min später fällig, das eigene Land zuerst
     # Fenster 1: A und B verlieren je 10 Stück (gleiche Zahl → eine 10er-Bestellung ist unsicher), C bekommt 3 dazu.
     r1 = sellers.ingest(ctx, de, T1, 200, 4000, gzip.compress(country_html([("a", "Shop A", 90), ("b", "Shop B", 40), ("c", "Shop C", 33)])))
@@ -1433,23 +1434,34 @@ def test_sellers() -> None:
     again = tools.run(ctx, "haendler", {"country": "DE", "days": "2", "sort": "t", "dir": "asc"})
     assert [(r["units"], r["status"]) for r in again["rows"]] == [(10, "unsicher"), (5, "eindeutig"), (2, "eindeutig"), (50, "kein Treffer")], again["rows"]
 
-    # Bot-Prüfung: anhalten und exponentiell zurückziehen; das Budget hält den Tag dicht.
-    stop = sellers.ingest(ctx, de, now, 202, 0, b"")
-    assert stop["stop"] and "Rückzug" in sellers.next_path(ctx)["reason"]
-    assert sellers.next_path(ctx)["pace"] == 360 * 1.5  # Abstand wächst nach der Prüfung (Grenze 360 s)
+    # Umleitung (der tägliche 302 um ~06:50 UTC auf allen IPs): kurz warten, kein Ratenlimit lernen.
+    assert sellers.verdict(302, "") == "other" and sellers.verdict(405, "") == "bot" and sellers.verdict(200, "ok") is None
+    red = sellers.ingest(ctx, de, now, 302, 0, b"", location="https://www.bricklink.com/x.asp")
+    assert red["stop"] and red["pause_until"] - _time.time() <= 601, red
+    assert "302 → https://www.bricklink.com/x.asp" in sellers.next_path(ctx)["reason"]
+    assert sellers.next_path(ctx)["pace"] == 60 and sellers._pace(ctx)["limit"] == 0  # Takt unverändert
+    ctx.state.set("sellers:pause", {})
+    # Bot-Prüfung: anhalten und exponentiell zurückziehen, Abstand wächst.
+    stop = sellers.ingest(ctx, de, now, 405, 0, b"")
+    assert stop["stop"] and "Bot-Prüfung" in sellers.next_path(ctx)["reason"]
+    assert stop["kind"] == "bot" and stop["limit"] == 60 and stop["pace"] == 90, stop  # → ntfy-Meldung des Abrufers
+    assert sellers.next_path(ctx)["pace"] == 60 * 1.5  # Grenze 60 s
     for _ in range(200):  # lange ruhig: der Abstand sinkt, aber nie unter Grenze × 1,5
-        sellers._pace(ctx, 2, "ok")
-    assert sellers._pace(ctx, 2)["seconds"] == 360 * 1.5 and sellers._pace(ctx, 2)["limit"] == 360
+        sellers._pace(ctx, "ok")
+    assert sellers._pace(ctx)["seconds"] == 90 and sellers._pace(ctx)["limit"] == 60
     hours = sellers.status(ctx)["hourly"]
     assert any(v.get("nas", {}).get("challenge") for v in hours.values()) and any(v.get("nas", {}).get("ok") for v in hours.values())
     assert sellers.status(ctx)["cadence"]["home"] == 15.0
     again = sellers.ingest(ctx, de, now, 200, 300, b"<title>Human Verification</title>")
     assert again["stop"] and ctx.state.get("sellers:pause")["streak"] == 2
     ctx.state.set("sellers:pause", {})
-    tight = ctx_for(data_dir=ctx.settings.data_dir, BRICKLINK_DATA_SELLER_TOKEN="tok", BRICKLINK_DATA_SELLERS_DAILY_BYTES="1000")
-    full = sellers.next_path(tight, now + 3600)
-    assert "Tagesbudget" in full["reason"] and full["wait"] > 0, full
-    assert sellers.traffic(ctx)["requests"] >= 2
+    assert sellers.traffic(ctx)["requests"] >= 2  # gezählt wird weiter, ein Tagesbudget gibt es nicht mehr
+    # Alte, von 302 hochgetriebene Grenze (110,5 s): einmal auf die letzte echte Prüfung (49,1 s) zurück.
+    old = ctx_for(data_dir=tempfile.mkdtemp(), BRICKLINK_DATA_SELLER_TOKEN="tok")
+    old.state.set("sellers:pace", {"seconds": 165.7, "ok": 3, "limit": 110.5})
+    assert sellers._pace(old)["limit"] == 49.1 and abs(sellers._pace(old)["seconds"] - 73.65) < 0.01
+    old.state.set("sellers:pace", {**old.state.get("sellers:pace"), "limit": 80.0})  # danach echt gelernt: bleibt
+    assert sellers._pace(old)["limit"] == 80
 
     # HTTP: nur mit Token; Status ohne.
     app = server.App(ctx)
@@ -1466,12 +1478,13 @@ def test_sellers() -> None:
                                         "MT": {"name": "M", "stores": 1}, "LU": {"name": "L", "stores": 25}})
     big.state.set("sellers:pace", {"seconds": 60.0, "ok": 0, "limit": 40.0})  # 60 Seiten/h × 0,9 = 54
     iv = sellers.intervals(big)
-    assert iv == {"DE": 900, "US": 900, "MT": 900, "LU": 900}, iv  # 54 Seiten/h reichen für 4 Länder
+    # Übrige stündlich (3/h), DE bekommt den Rest: 4 + 47 = 51/h.
+    assert iv["US"] == iv["MT"] == iv["LU"] == 3600 and abs(iv["DE"] - 3600 / 51) < 0.01, iv
     tight = ctx_for(data_dir=big.settings.data_dir, BRICKLINK_DATA_SELLER_TOKEN="tok")
-    tight.state.set("sellers:pace", {"seconds": 300.0, "ok": 0, "limit": 200.0})  # 12/h × 0,9 = 10,8
+    tight.state.set("sellers:pace", {"seconds": 600.0, "ok": 0, "limit": 40.0})  # 6/h × 0,9 = 5,4
     iv = sellers.intervals(tight)
-    assert iv["DE"] == 900 and iv["US"] == 900 and iv["MT"] > iv["LU"] > 900, iv  # große Märkte zuerst
-    assert sellers.status(tight)["plan"]["at_target"] == 2
+    assert iv["DE"] == 900 and iv["US"] == 3600 and iv["MT"] > iv["LU"] > 3600, iv  # DE zuerst, dann große Märkte
+    assert sellers.status(tight)["plan"]["at_target"] == 1 and sellers.status(tight)["plan"]["home_s"] == 900
     # Zweiter Ausgang (Router bei Max): eigene Länder, eigener Takt, eigener Rückzug.
     ctx.state.set("sellers:last", {})
     sellers.heartbeat(ctx, "router", "2")
@@ -1479,10 +1492,11 @@ def test_sellers() -> None:
     a = sellers.next_path(ctx, t, agent="nas")
     b = sellers.next_path(ctx, t, agent="router")
     assert a["path"] == de and b["path"] == "/browseStores.asp?countryID=LU&groupState=Y", (a, b)  # nie dieselbe Seite
-    assert b["pace"] == 0.8 * 900 * 2 / 2 and a["pace"] >= b["pace"]  # zwei Abrufer teilen sich die Länder
+    assert b["pace"] == a["pace"] == 135, (a, b)  # neuer Ausgang beginnt mit der bekannten Grenze (90 s), tastet nicht neu an
     assert sellers.next_path(ctx, t, agent="router")["path"] == b["path"]  # eigene Seite erneut, DE gehört dem NAS
     off = sellers.ingest(ctx, b["path"], t, 0, 0, b"", agent="router")  # Tunnel noch nicht da: kurz warten, kein Rückzug
     assert off["stop"] and off["pause_until"] - _time.time() <= 61 and not (ctx.state.get("sellers:pause:router") or {}).get("streak")
+    assert sellers._live_agents(ctx, _time.time()) == ["nas"]  # ohne Verbindung zählt er nicht als Kapazität
     ctx.state.set("sellers:pause:router", {})
     sellers.ingest(ctx, b["path"], t, 405, 0, b"", agent="router")
     assert "Rückzug" in sellers.next_path(ctx, t + 60, agent="router")["reason"]

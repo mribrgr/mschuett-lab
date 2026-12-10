@@ -133,11 +133,14 @@ class Settings:
     # als die Store API), der sich mit diesem Token ausweist; ohne Token ist der Sync aus.
     seller_token: str
     sellers_enabled: bool
+    # Vorrang hat das eigene Land (shop_country): mindestens alle `sellers_interval_minutes`, danach
+    # die übrigen Länder bis `sellers_rest_minutes`, der Rest der Kapazität wieder ins eigene Land
+    # (nie öfter als `sellers_home_min_seconds`). Kein Tagesbudget (seit 2026-12-04, Mauritius).
     sellers_interval_minutes: int
-    # Mit dem BrickLink-Support abgesprochen: höchstens 100 MB Netz am Tag (2026-12-02). Mit
-    # Sicherheitsabstand; ein Durchlauf aller Länder kostet ~0,3 MB.
-    sellers_daily_bytes: int
-    # Mindestabstand zwischen zwei Abrufen (der Abrufer hält ihn ein).
+    sellers_rest_minutes: int
+    sellers_home_min_seconds: float
+    # Mindestabstand zwischen zwei Abrufen EINES Ausgangs (der Abrufer hält ihn ein); ohne gelernte
+    # Grenze wird nicht darunter angetestet (BrickLinks Prüfung kam bei 33–49 s).
     sellers_pace_seconds: float
     # Offene Bestellungen zusätzlich per Store API über den Web-Export legen (Status live,
     # PURGED, Bestellungen außerhalb des Exports).
@@ -231,8 +234,9 @@ class Settings:
             seller_token=_env("BRICKLINK_DATA_SELLER_TOKEN"),
             sellers_enabled=bool(_env("BRICKLINK_DATA_SELLER_TOKEN")) and _env("BRICKLINK_DATA_SELLERS", "1") not in ("0", "false", "no"),
             sellers_interval_minutes=_int("BRICKLINK_DATA_SELLERS_INTERVAL_MINUTES", 15),
-            sellers_daily_bytes=_int("BRICKLINK_DATA_SELLERS_DAILY_BYTES", 90_000_000),
-            sellers_pace_seconds=_float("BRICKLINK_DATA_SELLERS_PACE_SECONDS", 2.0),
+            sellers_rest_minutes=_int("BRICKLINK_DATA_SELLERS_REST_MINUTES", 60),
+            sellers_home_min_seconds=_float("BRICKLINK_DATA_SELLERS_HOME_MIN_SECONDS", 30.0),
+            sellers_pace_seconds=_float("BRICKLINK_DATA_SELLERS_PACE_SECONDS", 60.0),
             shop_api_overlay=_env("BRICKLINK_DATA_SHOP_API_OVERLAY", "1") not in ("0", "false", "no"),
             orders_refresh_days=_int("BRICKLINK_DATA_ORDERS_REFRESH_DAYS", 120),
             duckdb_memory=_env("BRICKLINK_DATA_DUCKDB_MEMORY", "384MB"),

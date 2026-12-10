@@ -1,0 +1,30 @@
+/* Badges sitzen direkt im BrickLink-DOM (kein Shadow DOM: hunderte pro Seite). Deshalb
+   `all: initial` und alles explizit — BrickLinks Tabellen-/Font-Regeln dürfen nicht durchschlagen. */
+.bli-badge {
+  all: initial;
+  display: inline-flex !important;
+  align-items: center;
+  gap: 3px;
+  margin: 0 0 0 5px;
+  padding: 0 5px;
+  height: 16px;
+  line-height: 16px;
+  border-radius: 8px;
+  font: 600 11px/16px system-ui, -apple-system, "Segoe UI", Roboto, sans-serif;
+  color: #fff;
+  background: #9aa3ad;
+  vertical-align: middle;
+  white-space: nowrap;
+  cursor: help;
+  user-select: none;
+}
+.bli-badge * { all: unset; font: inherit; color: inherit; }
+.bli-badge .bli-own { font-weight: 400; opacity: 0.95; }
+.bli-badge .bli-flags { letter-spacing: 1px; }
+.bli-badge.bli-high { background: #1e8e3e; }
+.bli-badge.bli-mid { background: #e0a100; }
+.bli-badge.bli-low { background: #c5221f; }
+.bli-badge.bli-none { background: #9aa3ad; }
+.bli-badge.bli-empty { background: #e3e7eb; color: #7a8591; }
+.bli-badge.bli-loading { background: #e3e7eb; color: #7a8591; }
+.bli-badge.bli-error { background: #fbe3e1; color: #b3261e; }

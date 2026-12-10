@@ -1,0 +1,17 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 512 512" width="512" height="512">
+  <title>Tidy</title>
+  <rect width="512" height="512" rx="112" fill="#F5F2EB"/>
+  <!-- hintere Karten -->
+  <rect x="150" y="104" width="232" height="300" rx="34" fill="#E4DDD0" transform="rotate(-12 266 254)"/>
+  <rect x="140" y="108" width="232" height="300" rx="34" fill="#EFE9DE" stroke="#D9D1C2" stroke-width="6" transform="rotate(7 256 258)"/>
+  <!-- vordere Karte -->
+  <rect x="140" y="112" width="232" height="300" rx="34" fill="#FFFFFF" stroke="#D9D1C2" stroke-width="6"/>
+  <rect x="166" y="138" width="180" height="134" rx="18" fill="#3D5A98" opacity=".16"/>
+  <path d="M166 250 l52-52 40 40 30-30 58 58 v6 a18 18 0 0 1 -18 18 h-144 a18 18 0 0 1 -18 -18z" fill="#3D5A98" opacity=".55"/>
+  <circle cx="300" cy="176" r="16" fill="#B7791F"/>
+  <rect x="166" y="296" width="140" height="18" rx="9" fill="#1D2125" opacity=".82"/>
+  <rect x="166" y="330" width="96" height="14" rx="7" fill="#1D2125" opacity=".35"/>
+  <!-- Haken -->
+  <circle cx="362" cy="384" r="62" fill="#2E7D5B"/>
+  <path d="M334 386 l20 20 38-42" fill="none" stroke="#FFFFFF" stroke-width="16" stroke-linecap="round" stroke-linejoin="round"/>
+</svg>

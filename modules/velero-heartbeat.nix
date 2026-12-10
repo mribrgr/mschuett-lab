@@ -1,21 +1,7 @@
 {
-  # Heartbeat der velero-Schedules an Gatus (modules/gatus.nix, Gruppe backup).
-  #
-  # velero selbst meldet nichts: ein PartiallyFailed- oder Failed-Backup steht
-  # nur als Status am Backup-Objekt, ein ausgesetzter Schedule erzeugt gar
-  # nichts. Beides fiel bisher nur auf, wenn jemand `velero backup get`
-  # aufrief — im Ernstfall also beim Restore.
-  #
-  # Die Schedules stehen im Chart des Repos not-just-a-developer.com
-  # (deploy/chart/values.yaml), nicht in diesem Flake. Präfix ist der
-  # Helm-Release `notjustadevelopercom`. Wer dort einen Schedule umbenennt,
-  # muss es hier nachziehen — sonst findet der Pusher keine Backups und
-  # meldet rot (gewollt: lieber ein falscher Alarm als stille Lücke).
-  #
-  # Stündlich statt einmal nach dem Lauf: der Push meldet den ZUSTAND („letztes
-  # Backup gut und frisch“), nicht ein Ereignis. Damit ist ein Ausfall des
-  # Pushers (3h Stille) von einem kaputten Backup (Push mit success=false)
-  # unterscheidbar, und ein Neustart von netcup verliert nichts.
+  # Die Schedules stehen im Chart von not-just-a-developer.com: dort umbenannt → hier nachziehen.
+  # Stündlich, weil der Push einen Zustand meldet: so ist ein toter Pusher (3h Stille) von einem
+  # kaputten Backup (success=false) unterscheidbar.
   flake.modules.nixos.velero-heartbeat =
     {
       lib,
@@ -101,9 +87,8 @@
         };
       };
 
-      # Stündlich zur Minute 15 — nicht zur vollen Stunde, da starten die
-      # Schedules (02:00, 03:00). `Persistent` nicht nötig: der Push meldet
-      # einen Zustand, der nächste Lauf holt alles nach.
+      # Minute 15, weil die Schedules zur vollen Stunde starten. `Persistent` unnötig:
+      # der nächste Lauf holt alles nach.
       systemd.timers.velero-heartbeat = lib.mkIf (config.services.k3s.role == "server") {
         description = "velero-Backup-Status stündlich an Gatus melden";
         wantedBy = [ "timers.target" ];

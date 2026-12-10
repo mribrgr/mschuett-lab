@@ -1,0 +1,43 @@
+<!doctype html>
+<html lang="de">
+<head>
+<meta charset="utf-8">
+<title>BrickLink Insights</title>
+<link rel="stylesheet" href="popup.css">
+</head>
+<body>
+  <header>
+    <b>BrickLink Insights</b>
+    <span id="who" class="muted">…</span>
+  </header>
+  <div id="status" class="status"></div>
+  <nav>
+    <button data-view="top" class="active">Top 10</button>
+    <button data-view="nachkaufen">Nachkaufen</button>
+    <button data-view="ladenhueter">Ladenhüter</button>
+    <button data-view="marktrenner">Markt-Renner</button>
+  </nav>
+  <div id="controls" class="controls">
+    <select id="metric">
+      <option value="qty">nach Stück</option>
+      <option value="orders">nach Bestellungen</option>
+      <option value="revenue">nach Umsatz</option>
+      <option value="score">nach Score</option>
+    </select>
+    <select id="days">
+      <option value="30">30 Tage</option>
+      <option value="90">90 Tage</option>
+      <option value="365" selected>365 Tage</option>
+      <option value="3650">alles</option>
+    </select>
+  </div>
+  <ol id="list" class="list"></ol>
+  <details id="settings">
+    <summary>Einstellungen</summary>
+    <label>Chat-Adresse <input id="baseUrl" type="url" placeholder="https://chat.steinaberfein.de"></label>
+    <label>Shop <select id="store"><option value="">Standard</option></select></label>
+    <button id="save">Speichern</button>
+  </details>
+  <script src="popup.js"></script>
+</body>
+</html>

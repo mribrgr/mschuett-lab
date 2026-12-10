@@ -131,9 +131,11 @@ erschlossene Abdeckung von Bestellungen; Export der gefilterten Liste als BrickL
 Dashboard: https://bricklink.mauritiusberger.de (nur im netbird-Mesh, Kanidm). Für Datenstände von
 BrickLink-Shopseiten gibt es `POST /api/shops/snapshot` (Lake `shops/snapshots`); die Erfassung im Browser
 ist noch nicht ausgerollt (erst wenn deklarativ + OSS), der Server holt Shopseiten nie selbst.
-Händler-Sync: alle 15 min die Stückzahl jedes Shops aller Länder (BrickLink-Shopverzeichnis,
-≤ 100 MB/Tag, mit dem Support abgesprochen) — abgerufen vom NAS (Heim-IP, nicht die
-Store-API-IP von netcup) über den bricklink-tunnel; Takt, Budget und Auswertung in bricklink-data.
+Händler-Sync: die Stückzahl jedes Shops aller Länder (BrickLink-Shopverzeichnis) — im eigenen Land
+so oft es geht (~40 s bei drei Ausgängen), überall sonst stündlich; kein Tagesbudget, das Volumen
+klärt Mauritius mit dem Support. Abgerufen vom NAS über drei Ausgänge mit je eigener IP (Heim-IP,
+Router bei Max, Agent-Lab; nie die Store-API-IP von netcup), Übergabe über den bricklink-tunnel;
+Takt (≥ 73,6 s je IP, Grenze aus BrickLinks Bot-Prüfung), Rückzug und Auswertung in bricklink-data.
 `modules/bricklink-data/` + `pkgs/bricklink-data/`; Shops, Budgets, Schalter: `modules/_bricklink.nix`.
 
 Einziger Dienst, der mit BrickLink spricht: bricklink-mcp liest Katalog, Markt und Shops über
@@ -248,3 +250,9 @@ Die Env-Var-Namen sind nicht stabil (in 0.11 z.B. `OAUTH_GROUPS_CLAIM` statt
 `OAUTH_GROUP_CLAIM`, `ENABLE_API_KEYS` im Plural). Nach jedem Bump: Login als `mberger` →
 Rolle `admin`; Login als `mschuett` → sieht **nur** DeepSeek V4 Flash Latest.
 `ENV = "prod"` muss gesetzt bleiben, sonst sind `/docs` und `/openapi.json` öffentlich.
+
+## tidy.mauritiusberger.de — Tidy (Namespace `tidy`)
+
+Dateien vom NAS im Tinder-Stil durchsehen (Max + Mauritius), Kanidm-Login. Die App löscht nichts, sie
+erzeugt eine Nix-Config, die auf dem NAS umgesetzt wird. `modules/tidy.nix` + `pkgs/tidy/`; NAS-Seite
+`nix-config/homelab/modules/features/nas-tidy/`. Listener: `charts/root-app/templates/gateway.yaml`.

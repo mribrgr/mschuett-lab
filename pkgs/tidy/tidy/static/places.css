@@ -1,0 +1,67 @@
+/* „Orte ergänzen“ (#/places): eine Serie je Karte, im Stil der übrigen Panels. */
+
+.view-places .pl-chips { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; margin: 4px 0 16px; }
+.pl-chip { gap: 8px; }
+.pl-chip .pl-n { font-variant-numeric: tabular-nums; color: var(--ink-2); font-weight: 600; }
+.pl-chip.on { background: var(--primary); color: var(--on-primary); }
+.pl-chip.on .pl-n { color: inherit; opacity: .75; }
+.pl-done { display: inline-flex; align-items: center; gap: 5px; margin-left: auto; color: var(--keep-ink); font-weight: 650; font-size: .88rem; }
+.pl-done .ico { width: 16px; height: 16px; }
+
+.pl-card { display: flex; flex-direction: column; gap: 14px; padding: 18px 18px 14px; }
+.pl-head { display: flex; align-items: flex-end; justify-content: space-between; gap: 12px; }
+.pl-day { margin: 0; font: 760 1.28rem/1.15 var(--font-d); letter-spacing: -.01em; }
+.pl-sub { margin: 3px 0 0; color: var(--ink-2); font-weight: 560; font-size: .92rem; }
+.pl-sel { color: var(--ink-2); font-size: .84rem; font-weight: 600; white-space: nowrap; }
+
+.pl-strip { display: flex; gap: 8px; overflow-x: auto; padding: 2px 2px 6px; margin: 0 -4px; scroll-snap-type: x proximity;
+  -webkit-overflow-scrolling: touch; scrollbar-width: thin; }
+.pl-thumb { position: relative; flex: 0 0 auto; width: 84px; height: 84px; border: 0; padding: 0; border-radius: var(--r-s); overflow: hidden;
+  background: var(--surface-2); scroll-snap-align: start; transition: transform .16s var(--ease-out), opacity .16s; }
+.pl-thumb:active { transform: scale(.96); }
+.pl-thumb img { width: 100%; height: 100%; object-fit: cover; display: block; }
+.pl-thumb .pl-play { position: absolute; left: 6px; bottom: 6px; width: 22px; height: 22px; border-radius: 50%; background: rgba(0, 0, 0, .55); color: #fff;
+  display: grid; place-items: center; }
+.pl-thumb .pl-play .ico { width: 12px; height: 12px; fill: currentColor; }
+.pl-thumb .pl-x { position: absolute; inset: 0; display: none; place-items: center; background: rgba(10, 10, 16, .48); color: #fff; }
+.pl-thumb .pl-x .ico { width: 28px; height: 28px; stroke-width: 2.6; }
+.pl-thumb.off img { filter: grayscale(1); opacity: .55; }
+.pl-thumb.off .pl-x { display: grid; }
+.pl-thumb:focus-visible { outline: 3px solid var(--focus); outline-offset: 2px; }
+.pl-more { flex: 0 0 auto; align-self: center; padding: 0 10px; color: var(--ink-2); font-weight: 650; }
+.pl-noimg { display: grid; place-items: center; width: 100%; height: 100%; color: var(--ink-3); }
+.pl-noimg .ico { width: 24px; height: 24px; }
+
+.pl-map { height: min(44vh, 340px); min-height: 220px; border-radius: var(--r-m); overflow: hidden; background: var(--surface-2); isolation: isolate; }
+.pl-map-off { display: grid; place-items: center; padding: 20px; text-align: center; color: var(--ink-2); font-weight: 560; }
+.pl-maphint { margin: -6px 0 0; color: var(--ink-3); font-size: .82rem; }
+@media (prefers-color-scheme: dark) {
+  .pl-map .leaflet-tile-pane { filter: invert(1) hue-rotate(180deg) brightness(.92) contrast(.9) saturate(.8); }
+}
+.pl-map .leaflet-control-attribution { font-size: 10px; background: var(--glass-strong); color: var(--ink-2); border-radius: 8px 0 0 0; }
+.pl-map .leaflet-control-attribution a { color: inherit; }
+.pl-map .leaflet-bar { border: 0; box-shadow: var(--glass-shadow); border-radius: 12px; overflow: hidden; }
+.pl-map .leaflet-bar a { background: var(--glass-strong); color: var(--ink); border-color: var(--hair); }
+.pl-map path.pl-m-before { stroke: var(--arc); fill: var(--arc-wash); fill-opacity: .9; }
+.pl-map path.pl-m-after { stroke: var(--keep); fill: var(--keep-wash); fill-opacity: .9; }
+.pl-map path.pl-m-hint { stroke: var(--later-deep); fill: var(--later); fill-opacity: .12; }
+.pl-pin { color: var(--del); filter: drop-shadow(0 2px 3px rgba(0, 0, 0, .35)); }
+.pl-pin .ico { width: 36px; height: 36px; fill: currentColor; stroke: #fff; stroke-width: 1.6; }
+
+.pl-nbs { display: flex; flex-direction: column; gap: 8px; }
+.pl-nbh { margin: 4px 0 0; color: var(--ink-2); font-size: .8rem; font-weight: 700; letter-spacing: .02em; text-transform: uppercase; }
+.pl-nb { display: flex; align-items: center; gap: 12px; }
+.pl-nb > img, .pl-nb > .pl-noimg { flex: 0 0 auto; width: 46px; height: 46px; border-radius: 12px; object-fit: cover; background: var(--surface-2); }
+.pl-nb-text { flex: 1; min-width: 0; }
+.pl-nb-text b { display: block; font-weight: 680; font-size: .95rem; }
+.pl-nb-text small { display: block; color: var(--ink-2); font-size: .84rem; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+
+.pl-text { min-height: 0; resize: none; }
+.pl-status { margin: -6px 0 0; color: var(--ink-2); font-size: .86rem; font-variant-numeric: tabular-nums; }
+.pl-status a { color: var(--icloud-ink); font-weight: 650; }
+.pl-actions { display: flex; flex-wrap: wrap; gap: 10px; }
+.pl-actions .pl-save { flex: 1 1 200px; }
+.pl-actions .pl-save .ico { width: 20px; height: 20px; }
+.pl-nav { display: flex; align-items: center; justify-content: space-between; gap: 12px; padding-top: 4px; border-top: 1px solid var(--hair);
+  color: var(--ink-3); font-size: .86rem; font-weight: 600; }
+.pl-nav .link-btn:disabled { opacity: .35; }

@@ -1,19 +1,9 @@
 { inputs, self, ... }:
 let
-  # ── Postfächer ────────────────────────────────────────────────────────────────
-  # EINZIGE Quelle dafür, welche Postfächer als MCP-Tool-Server in Open WebUI hängen.
-  # Pro Eintrag entsteht ein eigener Pod mit genau EINEM Satz Zugangsdaten — ein
-  # kompromittierter Server sieht also nie mehr als sein eigenes Postfach.
-  #
-  # Der Schlüssel (`aol`) ist gleichzeitig:
-  #   * Tool-Server-ID in Open WebUI (`server:mcp:aol`). Open WebUI stellt sie den
-  #     Tool-Namen selbst voran (`aol_search`), zwei Postfächer kollidieren also nicht.
-  #     Ändert sich der Schlüssel, zeigen die
-  #     Modell-Zuordnungen (modules/openwebui.nix, modelGrants) ins Leere,
-  #   * Name von Deployment/Service/Secret (`aol-mail-mcp`).
-  #
-  # Neues Postfach: Eintrag hier, App-Passwort als secrets/<…>.age, fertig —
-  # openwebui.nix und chat-e2e.nix lesen diese Liste über `self.mailMcp`.
+  # EINZIGE Quelle der Postfächer; pro Eintrag ein eigener Pod mit genau EINEM Satz Zugangsdaten.
+  # Der Schlüssel ist Tool-Server-ID (`server:mcp:aol`) und Name der k8s-Objekte —
+  # umbenannt zeigen die modelGrants in modules/openwebui.nix ins Leere.
+  # Neues Postfach: Eintrag hier + App-Passwort als secrets/<…>.age, fertig.
   mailSpec = {
     port = 8083;
     mailboxes = {
@@ -27,17 +17,12 @@ let
         imapPort = 993;
         smtpHost = "smtp.aol.com";
         smtpPort = 465;
-        # App-Passwort, NICHT das Kontopasswort: AOL lässt fremde IMAP-Clients nur
-        # damit herein. Erzeugt unter login.aol.com → Kontosicherheit → „App-Passwort
-        # generieren" (docs/mail-mcp.md). Überlebt eine Änderung des Kontopassworts.
+        # App-Passwort, NICHT das Kontopasswort: login.aol.com → Kontosicherheit →
+        # „App-Passwort generieren" (docs/mail-mcp.md).
         passwordFile = ../secrets/aol-mail-app-password.age;
-        # Senden ist der einzige Vorgang, der nach außen wirkt und sich nicht
-        # zurücknehmen lässt. Aus, bis es jemand ausdrücklich will — dann hier `true`.
+        # Senden ist nicht rücknehmbar: aus, bis es jemand ausdrücklich will.
         allowSend = false;
       };
-      # Ersetzt seit 2026-10-13 Googles offiziellen Gmail-MCP (nur Developer Preview, nur
-      # Workspace-Konten — siehe docs/mail-mcp.md). Schlüssel bleibt `gmail`, damit die
-      # Tool-Server-ID `server:mcp:gmail` gleich bleibt.
       gmail = {
         address = "steinaberfeinbl@gmail.com";
         name = "Gmail";
@@ -48,9 +33,8 @@ let
         imapPort = 993;
         smtpHost = "smtp.gmail.com";
         smtpPort = 465;
-        # Google-App-Passwort (16 Zeichen), NICHT das Kontopasswort. Gibt es nur bei
-        # aktiver Bestätigung in zwei Schritten: myaccount.google.com/apppasswords.
-        # Wird beim Ändern des Kontopassworts von Google WIDERRUFEN.
+        # Google-App-Passwort, NICHT das Kontopasswort (myaccount.google.com/apppasswords,
+        # braucht 2FA). Wird beim Ändern des Kontopassworts WIDERRUFEN.
         passwordFile = ../secrets/gmail-app-password.age;
         allowSend = false;
       };
@@ -60,17 +44,8 @@ in
 {
   flake.mailMcp = mailSpec;
 
-  # MCP-Server für E-Mail-Postfächer über IMAP/SMTP (pkgs/mail-mcp).
-  #
-  # ── Zugriff ──────────────────────────────────────────────────────────────────
-  # Wie bricklink-mcp: kein Ingress, Open WebUI verbindet sich clusterintern über
-  # Streamable HTTP. Zwei Schranken: die CiliumNetworkPolicy lässt nur den
-  # open-webui-Pod herein, und der Server verlangt einen Bearer-Token
-  # (secrets/mail-mcp-bearer.age, gemeinsam für alle Postfächer — er schützt den
-  # Port, nicht das Postfach; das App-Passwort ist pro Postfach getrennt).
-  #
-  # EGRESS bleibt offen, wie bei bricklink-mcp: eine FQDN-Allowlist auf
-  # imap.aol.com bräche lautlos, sobald AOL die Hostnamen umbaut.
+  # Kein Ingress; das Bearer-Token schützt den Port, nicht das Postfach.
+  # Egress bleibt offen: eine FQDN-Allowlist bräche lautlos, sobald der Anbieter Hosts umbaut.
   perSystem =
     { pkgs, system, ... }:
     let
@@ -119,8 +94,7 @@ in
             entrypoint = [ "/bin/mail-mcp" ];
             env = [
               "PATH=/bin"
-              # Ohne CA-Bundle scheitert der TLS-Handshake zu imap.aol.com mit
-              # „certificate verify failed" — gleiche Falle wie bei openwebui/meridian.
+              # Ohne CA-Bundle scheitert der TLS-Handshake („certificate verify failed").
               "SSL_CERT_FILE=${pkgsMail.cacert}/etc/ssl/certs/ca-bundle.crt"
             ];
             workingdir = "/tmp";
@@ -142,9 +116,8 @@ in
       appName = slug: "${slug}-mail-mcp";
       secretName = slug: "${slug}-mail-app-password";
 
-      # Hash über den INHALT der .age-Dateien (siehe openwebui.nix secretsChecksum):
-      # neue Credentials ⇒ neue Pod-Annotation ⇒ Neustart, weil envFrom das Secret nur
-      # beim Containerstart liest.
+      # Hash über den INHALT der .age-Dateien: neue Credentials ⇒ Pod-Neustart, weil envFrom
+      # das Secret nur beim Containerstart liest.
       credentialHash = builtins.hashString "sha256" (
         builtins.concatStringsSep ":" (
           map (f: builtins.hashFile "sha256" f) (
@@ -175,8 +148,6 @@ in
                   runAsGroup = 1000;
                   runAsNonRoot = true;
                 };
-                # Kein ServiceAccount-Token im Pod: der Server redet nur mit dem
-                # Mailserver, nie mit der k8s-API.
                 automountServiceAccountToken = false;
                 volumes = [
                   {
@@ -262,9 +233,7 @@ in
           };
         }
         {
-          # Sobald eine CNP einen Endpoint selektiert, gilt für dessen Ingress
-          # Default-Deny. Nur open-webui darf hinein — ein Wegwerf-Debug-Pod kommt an
-          # das Postfach nicht heran. Die kubelet-Probe vom Node lässt Cilium ohnehin zu.
+          # Ingress-Default-Deny; nur open-webui darf hinein (kubelet-Probe lässt Cilium zu).
           apiVersion = "cilium.io/v2";
           kind = "CiliumNetworkPolicy";
           metadata = {
@@ -324,16 +293,11 @@ in
           Restart = "on-failure";
           RestartSec = 15;
         };
-        # Ohne restartTriggers liefe der oneshot nach einer Rotation nie wieder
-        # (RemainAfterExit + Unit kennt nur Pfade) — siehe openwebui.nix.
+        # Ohne restartTriggers liefe der oneshot nach einer Rotation nie wieder.
         restartTriggers = [ credentialHash ];
-        # printf '%s' statt cat: kein Zeilenende im Wert — ein \n am App-Passwort
-        # endet als „LOGIN failed".
-        #
-        # Zusätzlich zur Pod-Annotation checksum/credentials ein `rollout restart`,
-        # wenn sich das Secret geändert hat: k3s kann das Manifest (neue Annotation,
-        # Pod-Neustart) VOR diesem oneshot anwenden — dann startete der Pod noch mit
-        # dem alten Wert.
+        # printf '%s' statt cat: ein \n am App-Passwort endet als „LOGIN failed".
+        # Zusätzlich `rollout restart` bei geändertem Secret: k3s kann das Manifest VOR
+        # diesem oneshot anwenden, dann startete der Pod noch mit dem alten Wert.
         script = ''
           set -euo pipefail
           for _ in $(seq 1 60); do

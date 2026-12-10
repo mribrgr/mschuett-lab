@@ -1,16 +1,7 @@
 { inputs, self, ... }:
 {
-  # SearXNG — Meta-Suchmaschine als Websuche-Backend für OpenWebUI.
-  #
-  # OpenWebUI ruft `/search?q=<query>&format=json` auf; deshalb MUSS `json` in
-  # `search.formats` stehen — mit dem Default (nur html) antwortet SearXNG mit 403 und die
-  # Websuche bleibt stumm.
-  #
-  # Nur intern erreichbar: keine HTTPRoute, dazu eine CiliumNetworkPolicy, die Port 8080
-  # ausschließlich für den open-webui-Pod öffnet. Eine offene SearXNG-Instanz im Netz wird
-  # binnen Tagen für Scraping missbraucht und fliegt bei den Upstream-Suchmaschinen raus.
-  #
-  # EGRESS bleibt offen — SearXNG muss ja genau nach draußen zu den Suchmaschinen.
+  # Nur intern (keine HTTPRoute, Port 8080 nur für open-webui): offene Instanzen werden
+  # binnen Tagen für Scraping missbraucht.
   perSystem =
     { pkgs, system, ... }:
     {
@@ -224,11 +215,8 @@
                   };
                 };
                 spec = {
-                  # PFLICHT hier: k8s injiziert für jeden Service im Namespace die alten
-                  # Docker-Link-Variablen, darunter SEARXNG_PORT=tcp://10.70.x.y:8080.
-                  # SearXNG liest jede SEARXNG_*-Variable als eigene Einstellung und stirbt
-                  # daran mit `invalid literal for int(): 'tcp://…'`. Die Links braucht
-                  # niemand — im Cluster wird über DNS aufgelöst.
+                  # PFLICHT: k8s injiziert Docker-Link-Variablen wie SEARXNG_PORT=tcp://…;
+                  # SearXNG liest jede SEARXNG_*-Variable als Einstellung und stirbt daran.
                   enableServiceLinks = false;
                   securityContext = {
                     runAsUser = 1000;
@@ -259,8 +247,7 @@
                           value = "/config/settings.yml";
                         }
                         {
-                          # SearXNG liest den Schlüssel aus der Env und überschreibt damit
-                          # server.secret_key — so bleibt er aus der ConfigMap heraus.
+                          # Überschreibt server.secret_key — so bleibt er aus der ConfigMap.
                           name = "SEARXNG_SECRET";
                           valueFrom.secretKeyRef = {
                             name = "searxng-secrets";

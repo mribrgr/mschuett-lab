@@ -1,20 +1,7 @@
 { inputs, self, ... }:
 {
-  # Qdrant — Vektorspeicher für OpenWebUIs RAG UND für das Memory-System.
-  #
-  # Warum überhaupt statt des eingebauten chroma: chroma liegt in derselben PVC wie
-  # open-webui und wird bei jedem Pod-Start mit dem Prozess geteilt. Qdrant ist ein eigener
-  # Dienst mit eigener PVC, hält den HNSW-Index auf der Platte statt im RAM
-  # (`QDRANT_ON_DISK`) und übersteht ein Zurücksetzen von open-webui. Für Memories, die
-  # über Monate wachsen sollen, ist das der Unterschied zwischen „Beiwerk" und „Speicher".
-  #
-  # ⚠️ Der Wechsel des VECTOR_DB ist NICHT migrierend: bereits in chroma eingebettete
-  # Dokumente und Memories sind in Qdrant nicht vorhanden und müssen neu indexiert werden
-  # (Dokument erneut hochladen bzw. Memory erneut speichern). Am 2026-08-27 war das
-  # unkritisch — es gab noch keine Wissensbasis.
-  #
-  # Nur intern: keine HTTPRoute, CiliumNetworkPolicy nur für open-webui, dazu ein API-Key
-  # aus agenix als zweite Schicht.
+  # Qdrant statt chroma, weil eigener Dienst mit eigener PVC: Index auf Platte, übersteht ein
+  # Zurücksetzen von open-webui. Nur intern: keine HTTPRoute, CNP nur für open-webui, dazu ein API-Key.
   perSystem =
     { pkgs, system, ... }:
     {
@@ -68,8 +55,7 @@
     {
       age.secrets.qdrant-api-key.file = secretFile;
 
-      # Ein Secret, zwei Konsumenten: qdrant prüft den Key, open-webui schickt ihn.
-      # modules/openwebui.nix liest dieselbe age-Datei für QDRANT_API_KEY.
+      # Ein Secret, zwei Konsumenten: modules/openwebui.nix liest dieselbe age-Datei.
       systemd.services.qdrant-secrets = lib.mkIf (config.services.k3s.role == "server") {
         description = "chat/qdrant-secrets aus agenix rendern";
         after = [ "k3s.service" ];
@@ -138,8 +124,7 @@
             };
             spec = {
               replicas = 1;
-              # Recreate: eine RWO-PVC, und zwei Qdrant-Prozesse auf demselben Storage
-              # wären Datenkorruption.
+              # Recreate: zwei Qdrant-Prozesse auf derselben RWO-PVC = Datenkorruption.
               strategy.type = "Recreate";
               selector.matchLabels.app = "qdrant";
               template = {
@@ -148,9 +133,7 @@
                   annotations."checksum/secret" = builtins.hashFile "sha256" secretFile;
                 };
                 spec = {
-                  # Gleiche Vorsichtsmaßnahme wie bei searxng: die Docker-Link-Variablen
-                  # (QDRANT_PORT=tcp://…) kollidieren hier heute nicht, weil Qdrant seine
-                  # Einstellungen mit doppeltem Unterstrich liest — aber niemand braucht sie.
+                  # Docker-Link-Variablen aus wie bei searxng (dort die Begründung).
                   enableServiceLinks = false;
                   securityContext = {
                     runAsUser = 1000;
@@ -177,8 +160,6 @@
                         { containerPort = 6333; }
                         { containerPort = 6334; }
                       ];
-                      # Qdrant nimmt jede Einstellung als QDRANT__<SEKTION>__<KEY> — damit
-                      # braucht es keine config.yaml und der Zustand bleibt in der Env.
                       env = [
                         {
                           name = "QDRANT__SERVICE__HOST";

@@ -78,7 +78,6 @@ def metrics(status: dict[str, Any]) -> bytes:
     hs = status.get("sellers") or {}
     if hs.get("enabled"):
         out.append(f"bricklink_data_sellers_bytes_today {(hs.get('traffic_today') or {}).get('bytes', 0)}")
-        out.append(f"bricklink_data_sellers_budget_bytes {hs.get('budget_bytes', 0)}")
         out.append(f"bricklink_data_sellers_stores {hs.get('stores', 0)}")
         out.append(f"bricklink_data_sellers_last_fetch_timestamp_seconds {hs.get('last_fetch') or 0}")
     for dataset, v in status["snapshots"].items():
@@ -172,7 +171,8 @@ class App:
                 at, status, wire = float(query["at"]), int(query["status"]), int(query.get("wire") or len(body))
             except (KeyError, ValueError):
                 return _json(400, {"ok": False, "reason": "at, status, wire"})
-            return _json(200, sellers.ingest(self.ctx, query.get("path") or "", at, status, wire, body, _agent(query)))
+            return _json(200, sellers.ingest(self.ctx, query.get("path") or "", at, status, wire, body, _agent(query),
+                                             location=query.get("location") or None))
         return 404, "text/plain", b"not found\n"
 
     def handle_agent(self, path: str, query: dict[str, str], auth: str) -> tuple[int, str, bytes] | None:

@@ -23,7 +23,7 @@ for slug in ("ALPHA", "BETA"):
 from bricklink_mcp import store as bl_store  # noqa: E402
 from bricklink_mcp import web as bl_web  # noqa: E402
 
-from bricklink_data import jobs, priceguide, reports, server, shops, state as st, tools  # noqa: E402
+from bricklink_data import haendler, jobs, priceguide, reports, server, shops, state as st, tools  # noqa: E402
 from bricklink_data.context import Context  # noqa: E402
 from bricklink_data.settings import Settings  # noqa: E402
 
@@ -1361,6 +1361,9 @@ def test_sellers() -> None:
     ])
     res = tools.run(ctx, "haendler", {"country": "DE", "days": "2", "sort": "t", "dir": "asc"})
     got = [(r["buyer"], r["units"], r["status"], r["shop"]) for r in res["rows"]]
+    # Vorberechnet: nur Länder mit Shopdaten (die NL-Bestellung fehlt), Positionen in der sortierten Datei.
+    assert haendler.status(ctx)["stats"]["orders"] == 4 and haendler.status(ctx)["stats"]["lines"] == 5, haendler.status(ctx)
+    assert "top" not in res["rows"][0] and "Zuordnung gerechnet" in res["basis"], res["basis"]
     # US: A ist im Fenster der einzige Shop mit Abgang — also eindeutig, auch wenn die 5er-Bestellung A schon ausschöpft
     # (Abgänge sind Nettowerte; der Ausschluss nimmt nie den letzten Kandidaten).
     assert got == [("FR", 10, "unsicher", "2 Shops gleich"), ("DE", 5, "eindeutig", "Shop A"), ("US", 2, "eindeutig", "Shop A"),
@@ -1389,6 +1392,19 @@ def test_sellers() -> None:
     assert dict(fac["status"]["values"])["eindeutig"] == 2 and "shop" not in fac and "t" not in fac, fac
     one = tools.run(ctx, "haendler", {"country": "DE", "days": "2", "f.status.eq": "eindeutig"})
     assert one["total"] == 2 and dict({f["key"]: f for f in one["facets"]}["status"]["values"])["unsicher"] == 1  # andere Werte zählen weiter
+    # Die Liste filtert, zählt und sortiert in SQL (_sql_list): dieselben Zeilen wie die Python-Filter von run().
+    base_rows = haendler.orders(haendler.current(ctx), "DE", haendler.since_us(2))[0]
+    cols = {c["key"]: c for c in res["columns"]}
+    for params in ({"q": "shop a"}, {"q": "fr", "sort": "value", "dir": "asc"}, {"f.units.gt": "4"}, {"f.units.between": "2..10"},
+                   {"f.buyer.ne": "de", "sort": "status"}, {"f.shop.empty": "1"}, {"f.status.eq": "Kein Treffer"}, {"f.status.eq": "MÖGLICH"},
+                   {"f.candidates.notcontains": "shop b", "sort": "units"}, {"f.value.le": "2,5", "f.buyer.starts": "u"}):
+        got = tools.run(ctx, "haendler", {"country": "DE", "days": "2", **params})
+        want = [r for r in base_rows if not params.get("q") or params["q"] in " ".join(str(r.get(k) or "") for k in ("shop", "buyer", "candidates")).lower()]
+        want, _ = tools._column_filters(want, list(cols.values()), params)
+        key = params.get("sort", "t")
+        want = sorted([r for r in want if r.get(key) is not None], key=lambda r: tools._sort_key(r.get(key)), reverse=params.get("dir") != "asc") \
+            + [r for r in want if r.get(key) is None]
+        assert [r["key"] for r in got["rows"]] == [r["key"] for r in want] and got["total"] == len(want), (params, got["rows"], want)
     # Shopseite: Bestellungen, für die Shop A mindestens „unsicher“ in Frage kommt; Verlauf; Datenstände.
     sp = tools.run(ctx, "shop", {"u": "a", "days": "2"})
     assert sp["entity"]["name"] == "Shop A" and sp["entity"]["external"] == "https://store.bricklink.com/a", sp["entity"]
@@ -1426,11 +1442,16 @@ def test_sellers() -> None:
     # Änderungen älter als eine Stunde gingen schon beim Übernehmen in den Lake; der Rest jetzt.
     sellers.flush(ctx, force=True)
     assert not ctx.state.seller_changes() and rows(ctx, sellers.DATASET, None, "count(*)")[0][0] == 5  # alle Tage (UTC-Partition)
+    # Neuer Datenstand: der Index baut im Hintergrund neu, bis dahin antwortet der alte (gleiche Zeilen).
+    old_index = haendler.current(ctx).path
+    assert tools.run(ctx, "haendler", {"country": "DE", "days": "2"})["total"] == 4
+    assert haendler.refresh(ctx).path != old_index
     assert tools.run(ctx, "haendler", {"country": "DE", "days": "2"})["total"] == 4
     # Lake-Datei doppelt (zwei gleichzeitige Flushes, so am 2026-12-03 passiert): jede Änderung zählt einmal.
     for f in glob.glob(ctx.lake.glob(sellers.DATASET)):
         shutil.copy(f, f.replace(".parquet", "-copy.parquet"))
     ctx.state.set("sellers:version", (ctx.state.get("sellers:version") or 0) + 1)
+    haendler.refresh(ctx)
     again = tools.run(ctx, "haendler", {"country": "DE", "days": "2", "sort": "t", "dir": "asc"})
     assert [(r["units"], r["status"]) for r in again["rows"]] == [(10, "unsicher"), (5, "eindeutig"), (2, "eindeutig"), (50, "kein Treffer")], again["rows"]
 

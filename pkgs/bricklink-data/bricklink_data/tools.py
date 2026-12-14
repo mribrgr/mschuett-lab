@@ -23,7 +23,7 @@ from collections import Counter
 from datetime import date, datetime, timedelta, timezone
 from typing import Any, Callable
 
-from . import relations, roi, sellers, sets, snapshots
+from . import haendler, relations, roi, sellers, sets, snapshots
 from .context import Context
 from .reports import IMG, NOT_CANCELLED, _market_conditions, connect
 
@@ -852,8 +852,7 @@ def _umsatz(ctx: Context, p: dict[str, str]) -> dict[str, Any]:
 
 # ── Händler: Bestellungen den Shops zuordnen ─────────────────────────────────
 
-STATUS = {"eindeutig": "eindeutig", "wahrscheinlich": "wahrscheinlich", "unsicher": "unsicher", "moeglich": "möglich",
-          "keiner": "kein Treffer"}
+STATUS = haendler.STATUS
 
 
 def _countries(ctx: Context) -> list[list[str]]:
@@ -878,199 +877,34 @@ def _haendler_spec(ctx: Context) -> dict[str, Any]:
     }
 
 
-def _ts(v: float) -> str:
-    return datetime.fromtimestamp(v, timezone.utc).strftime("%Y-%m-%d %H:%M:%S.%f")
+_resolve = haendler.resolve  # Zuordnung je Fenster; gerechnet wird im Händler-Index (haendler.py)
 
 
-def _resolve(orders: list[dict[str, Any]]) -> None:
-    """Zuordnung je Bestellung (in place). Eingang je Bestellung: units, w (Fenster), cands = Shops, die im
-    Fenster um mindestens `units` fielen (u, drop). Ergebnis: status, shop, live (Kandidaten mit Rest),
-    out (ausgeschlossen).
-
-      eindeutig      — nur EIN Shop kommt in Frage;
-      wahrscheinlich — genau ein Shop fiel um genau die Stückzahl, andere fielen um mehr;
-      unsicher       — mehrere Shops fielen um genau diese Zahl (oder mehrere Bestellungen teilen sie);
-      möglich        — nur Shops, die mehr verloren (weitere Bestellungen im Fenster, oder die Bestellung
-                       ist im Ledger noch unvollständig);
-      kein Treffer.
-
-    Ausschluss: Ist der Abgang eines Shops schon von eindeutig zugeordneten Bestellungen desselben Fensters
-    aufgebraucht, kommt er für die übrigen nicht mehr in Frage (Rest = Abgang − deren Stückzahl). Das
-    wiederholt sich, bis nichts mehr eindeutig wird. Den letzten Kandidaten nimmt der Ausschluss nie weg:
-    Abgänge sind Nettowerte, ein Shop, der im Fenster auch einstellte, verlor sichtbar weniger."""
-    used: dict[tuple[str, Any], dict[int, int]] = {}
-    sole: dict[int, dict[str, Any]] = {}
-
-    def live(i: int, o: dict[str, Any]) -> list[dict[str, Any]]:
-        out = []
-        for c in o["cands"]:
-            rest = c["drop"] - sum(v for j, v in used.get((c["u"], o["w"]), {}).items() if j != i)
-            if rest >= o["units"]:
-                out.append({**c, "rest": rest})
-        return out
-
-    changed = True
-    while changed:
-        changed = False
-        for i, o in enumerate(orders):
-            if i not in sole and len(lv := live(i, o) or o["cands"]) == 1:
-                sole[i] = lv[0]
-                used.setdefault((lv[0]["u"], o["w"]), {})[i] = o["units"]
-                changed = True
-    for i, o in enumerate(orders):
-        lv = [{**sole[i], "rest": sole[i].get("rest", sole[i]["drop"])}] if i in sole else (live(i, o) or [{**c, "rest": c["drop"]} for c in o["cands"]])
-        o["live"] = lv
-        o["out"] = [c for c in o["cands"] if c["u"] not in {x["u"] for x in lv}]
-    share: dict[tuple[str, Any], int] = {}
-    for i, o in enumerate(orders):
-        for c in o["live"]:
-            c["exact"] = c["rest"] == o["units"]
-            if c["exact"] and i not in sole:
-                share[(c["u"], o["w"])] = share.get((c["u"], o["w"]), 0) + 1
-    for i, o in enumerate(orders):
-        for c in o["live"]:
-            c["share"] = share.get((c["u"], o["w"]), 0) if c["exact"] else 0
-        exact = [c for c in o["live"] if c["exact"]]
-        if i in sole:
-            o["status"], o["shop"] = "eindeutig", o["live"][0]
-        elif len(exact) == 1 and exact[0]["share"] == 1:
-            o["status"], o["shop"] = "wahrscheinlich", exact[0]
-        elif exact:
-            o["status"], o["shop"] = "unsicher", None
-        else:
-            o["status"], o["shop"] = ("moeglich" if o["live"] else "keiner"), None
+def _order_links(rows: list[dict[str, Any]], country: str, days: int) -> list[dict[str, Any]]:
+    """Ganze Zeile und „Positionen“ führen zur Bestellung."""
+    for r in rows:
+        url = f"/w/haendler?order={r['key']}&country={country}&days={days}"
+        r.update(details="Positionen", details_url=url, row_url=url)
+    return rows
 
 
-def _changes(ctx: Context, con: Any, where: str, args: list[Any], since: str) -> None:
-    """Temp-Tabelle `ch`: Stückzahl-Änderungen aus Lake und Puffer ab `since`, gefiltert mit `where`.
-    DISTINCT: dieselbe Änderung zählt nur einmal (Lake-Datei doppelt geschrieben, oder Puffer und Lake
-    überlappen nach einem Abbruch zwischen Schreiben und Leeren)."""
-    parts = []
-    if ctx.lake.days(sellers.DATASET):
-        parts.append(f"SELECT country, username, name, t0, t1, qty_before, qty_after FROM read_parquet("
-                     f"'{ctx.lake.glob(sellers.DATASET)}', hive_partitioning=true, union_by_name=true)")
-    buf = [(c, u, n, _ts(t0) if t0 else None, _ts(t1), b, a) for c, u, n, t0, t1, b, a in ctx.state.seller_changes()]
-    ctx.lake.temp_table(con, "chbuf", sellers.COLUMNS, buf)
-    parts.append("SELECT * FROM chbuf")
-    con.execute(f"CREATE TEMP TABLE ch AS SELECT DISTINCT * FROM ({' UNION ALL '.join(parts)}) "
-                f"WHERE {where} AND t1 >= CAST(? AS TIMESTAMP)", [*args, since])
+def _built(idx: haendler.Index | None) -> str:
+    at = (idx.info.get("at") if idx else None)
+    return f" · Zuordnung gerechnet {datetime.fromtimestamp(at, timezone.utc):%d.%m. %H:%M} UTC" if at else ""
 
 
-def _img(t: str, no: str, color: int) -> str:
-    """Vorschaubild wie in reports.IMG: Teile mit Farbe, alles andere mit Farbe 0."""
-    return f"https://img.bricklink.com/ItemImage/{t}T/{color if t == 'P' else 0}/{no}.t1.png"
+BUILDING = "Die Zuordnung wird gerade neu gerechnet (dauert beim ersten Mal etwa eine Minute) — gleich noch einmal laden."
 
 
-def _haendler_load(ctx: Context, country: str, days: int) -> dict[str, Any]:
-    """Abgänge je Shop (Händler-Sync) gegen rekonstruierte Bestellungen (Ledger) desselben Landes.
-
-    Ein Fenster ist die Zeit zwischen zwei Abrufen der Länderseite (15 min). Eine Bestellung zum
-    Zeitpunkt T gehört zu einem Shop, dessen Stückzahl im Fenster um T um mindestens ihre Stückzahl
-    gefallen ist (Kandidat). Wie sicher das ist, entscheidet `_resolve`.
-    """
-    since = (datetime.now(timezone.utc) - timedelta(days=days)).strftime("%Y-%m-%d %H:%M:%S")
-    con, have = connect(ctx)
-    try:
-        _changes(ctx, con, "country = ?", [country], since)
-        con.execute("""CREATE TEMP TABLE d AS SELECT username, name, t0, t1, qty_before - qty_after AS drop FROM ch
-                       WHERE qty_before IS NOT NULL AND qty_after IS NOT NULL AND qty_after < qty_before AND t0 IS NOT NULL""")
-        first, last_t, windows = con.execute("SELECT min(t0), max(t1), count(DISTINCT t1) FROM d").fetchone()
-        shops = con.execute(
-            """SELECT username, any_value(name ORDER BY t1 DESC),
-                      sum(qty_before - qty_after) FILTER (WHERE qty_after < qty_before), count(*) FILTER (WHERE qty_after < qty_before),
-                      sum(qty_after - qty_before) FILTER (WHERE qty_after > qty_before)
-               FROM ch WHERE qty_before IS NOT NULL AND qty_after IS NOT NULL GROUP BY username"""
-        ).fetchall()
-        orders: list[dict[str, Any]] = []
-        if "sales" in have and first is not None:
-            con.execute("CREATE TEMP TABLE f AS SELECT DISTINCT t1 FROM ch")
-            con.execute(
-                f"""CREATE TEMP TABLE o AS
-                   SELECT s.date_ordered AS t, s.buyer_country AS buyer, count(*) AS lots, sum(s.quantity) AS units,
-                          round(sum(s.quantity * s.unit_price), 2) AS value,
-                          list({{'t': s.item_type, 'no': s.item_no, 'c': s.color_id, 'q': s.quantity,
-                                 'n': {"i.name" if "items" in have else "NULL"}}} ORDER BY s.quantity * s.unit_price DESC)[1:5] AS top
-                   FROM sales s {"LEFT JOIN items i ON i.item_type = s.item_type AND i.item_no = s.item_no" if "items" in have else ""}
-                   WHERE s.seller_country = ? AND s.date_ordered > ? AND s.date_ordered <= ?
-                   GROUP BY s.date_ordered, s.buyer_country""",
-                [country, first, last_t],
-            )
-            # Fenster je Bestellung: der erste Abruf danach (ASOF), dann die Abgänge in genau diesem Fenster.
-            con.execute("CREATE TEMP TABLE ow AS SELECT o.*, f.t1 AS w FROM o ASOF JOIN f ON f.t1 >= o.t")
-            con.execute(
-                """CREATE TEMP TABLE pr AS
-                   SELECT ow.t, ow.buyer, d.username, d.name, d.drop, d.t0, d.t1, d.drop = ow.units AS exact
-                   FROM ow JOIN d ON d.t1 = ow.w AND d.t0 < ow.t AND d.drop >= ow.units"""
-            )
-            raw = [{"t": t, "buyer": buyer, "lots": lots, "units": units, "value": value, "w": w, "cands": cands or [], "top": top or []}
-                   for t, buyer, lots, units, value, w, cands, top in con.execute(
-                       """SELECT ow.t, ow.buyer, ow.lots, ow.units, ow.value, ow.w,
-                                 list({'u': pr.username, 'n': pr.name, 'drop': pr.drop, 't0': pr.t0} ORDER BY pr.drop)
-                                   FILTER (WHERE pr.username IS NOT NULL) AS cands, any_value(ow.top) AS top
-                          FROM ow LEFT JOIN pr ON pr.t = ow.t AND pr.buyer = ow.buyer
-                          GROUP BY ow.t, ow.buyer, ow.lots, ow.units, ow.value, ow.w ORDER BY ow.t, ow.buyer"""
-                   ).fetchall()]
-            _resolve(raw)
-            for o in raw:
-                live, shop, w = o["live"], o["shop"], o["w"]
-                exact = [c for c in live if c["exact"]]
-                shown = [shop] if shop else (exact or live[:3])
-                key = f"{int(o['t'].replace(tzinfo=timezone.utc).timestamp() * 1000)}-{o['buyer']}"
-                orders.append({
-                    "key": key, "t": o["t"].strftime("%Y-%m-%d %H:%M:%S") + " UTC", "buyer": o["buyer"], "lots": o["lots"],
-                    "units": o["units"], "value": o["value"], "status": STATUS[o["status"]], "n_cands": len(live),
-                    "shop": (shop["n"] or shop["u"]) if shop else (f"{len(exact)} Shops gleich" if len(exact) > 1 else None),
-                    "shop_user": shop["u"] if shop else None,
-                    "candidates": " · ".join(f"{c['n'] or c['u']} (−{_count(c['drop'])})" for c in shown)
-                    + (f" · +{len(live) - len(shown)} weitere" if len(live) > len(shown) else "")
-                    + (f" · {len(o['out'])} ausgeschlossen" if o["out"] else ""),
-                    "cands": [{"u": c["u"], "n": c["n"], "drop": c["drop"], "rest": c.get("rest", c["drop"]),
-                               "exact": c.get("exact", False), "share": c.get("share", 0), "excluded": c in o["out"],
-                               "t0": c["t0"].strftime("%Y-%m-%d %H:%M"), "t1": w.strftime("%H:%M")} for c in live + o["out"]],
-                    "details": "Positionen", "details_url": f"/w/haendler?order={key}&country={country}&days={days}",
-                    # Ganze Zeile führt zur Bestellung; Vorschaubilder der wertvollsten Positionen.
-                    "row_url": f"/w/haendler?order={key}&country={country}&days={days}",
-                    "thumbs": [{"img": _img(x["t"], x["no"], x["c"]),
-                                "title": f"{x['no']}" + (f" · {html.unescape(x['n'])}" if x.get("n") else "") + f" ×{x['q']}"}
-                               for x in o["top"]],
-                })
-    finally:
-        con.close()
-    now_qty = ctx.state.seller_qty(country)
-    matched: dict[str, list[float]] = {}
-    for o in orders:
-        if o["status"] == "eindeutig":
-            u = o["shop_user"]
-            matched.setdefault(u, []).append(o["value"] or 0)
-    shop_rows = [{
-        "shop": name or u, "shop_user": u, "username": u, "sold": sold or 0, "drops": drops or 0,
-        "added": added or 0, "qty": (now_qty.get(u) or (None, None))[1],
-        "orders_matched": len(matched.get(u, [])), "value_matched": round(sum(matched.get(u, [])), 2),
-    } for u, name, sold, drops, added in shops if (sold or 0) > 0 or (added or 0) > 0]
-    return {"orders": orders, "shops": shop_rows, "first": first, "last": last_t, "windows": windows}
-
-
-def _haendler_order(ctx: Context, country: str, key: str, row: dict[str, Any] | None) -> dict[str, Any]:
-    """Eine Bestellung aufrufen: ihre Positionen aus dem Ledger und alle Shop-Kandidaten."""
-    ms, _, buyer = key.partition("-")
-    try:
-        t = datetime.fromtimestamp(int(ms) / 1000, timezone.utc).strftime("%Y-%m-%d %H:%M:%S.%f")[:23]
-    except ValueError:
-        return {"rows": [], "columns": [], "summary": [], "note": "Unbekannte Bestellung.", "basis": "", "filters": {}}
-    con, have = connect(ctx)
-    try:
-        name, color, joins = _names(have, "s")
-        cat = "k.name" if {"items", "categories"} <= set(have) else "NULL"
-        catj = "LEFT JOIN categories k ON k.category_id = i.category_id" if {"items", "categories"} <= set(have) else ""
-        lines = _dicts(con.execute(
-            f"""SELECT s.item_type, s.item_no, s.color_id, s.cond, {name} AS name, {color} AS color, {IMG.format(t='s')} AS img,
-                       s.quantity AS qty, s.unit_price AS price, round(s.quantity * s.unit_price, 2) AS value, {cat} AS category
-                FROM sales s {joins} {catj} WHERE s.seller_country = ? AND s.buyer_country = ? AND s.date_ordered = CAST(? AS TIMESTAMP)""",
-            [country, buyer, t],
-        )) if "sales" in have else []
-    finally:
-        con.close()
-    cands = (row or {}).get("cands") or []
+def _haendler_order(ctx: Context, idx: haendler.Index | None, country: str, key: str) -> dict[str, Any]:
+    """Eine Bestellung aufrufen: ihre Positionen und alle Shop-Kandidaten ihres Fensters (beides aus dem Index)."""
+    row = haendler.order(idx, country, key) if idx else None
+    if row is None:
+        return {"rows": [], "columns": [], "summary": [], "note": "Unbekannte Bestellung." if idx else BUILDING,
+                "basis": "", "filters": {}}
+    t, buyer = haendler.dt(row["t_us"]).strftime("%Y-%m-%d %H:%M:%S.%f")[:23], row["buyer"]
+    lines = haendler.lines(ctx, idx, country, buyer, row["t_us"])
+    cands = row["cands"]
     extra = {
         "title": "Shops, die im Fenster mindestens so viele Teile verloren haben",
         "columns": [_col("shop", "Shop", "shop"), _col("drop", "Abgang (Stück)", "int"), _col("fit", "passt", "text"),
@@ -1078,10 +912,10 @@ def _haendler_order(ctx: Context, country: str, key: str, row: dict[str, Any] | 
         "rows": [{"shop": c["n"] or c["u"], "shop_user": c["u"], "drop": c["drop"],
                   "fit": "ausgeschlossen: Abgang schon durch eindeutige Bestellung(en) im Fenster erklärt" if c["excluded"]
                   else ("genau" + (f", teilt sich die Zahl mit {c['share'] - 1} weiteren Bestellung(en)" if c["share"] > 1 else ""))
-                  if c["exact"] else f"{_count(c['rest'] - (row or {}).get('units', 0))} Stück mehr",
+                  if c["exact"] else f"{_count(c['rest'] - row['units'])} Stück mehr",
                   "window": f"{c['t0']} → {c['t1']}"} for c in cands],
     }
-    status = (row or {}).get("status", "–")
+    status = row["status"]
     return {
         # Kopf: was für eine Bestellung — Bildstreifen der wertvollsten Positionen und eine Kurzbeschreibung.
         "entity": _order_head(lines, t, buyer, country, row) if lines else None,
@@ -1094,7 +928,7 @@ def _haendler_order(ctx: Context, country: str, key: str, row: dict[str, Any] | 
             {"label": "Wert", "value": round(sum(r["value"] or 0 for r in rows), 2), "kind": "money"},
             {"label": "Ø je Teil", "value": (sum(r["value"] or 0 for r in rows) / max(1, sum(r["qty"] or 0 for r in rows))), "kind": "money"},
             {"label": "Zuordnung", "value": status, "kind": "text",
-             "detail": (row or {}).get("shop") or ((row or {}).get("candidates") or "kein Shop im Fenster")},
+             "detail": row.get("shop") or (row.get("candidates") or "kein Shop im Fenster")},
         ],
         "extra": extra,
         "note": "Positionen = Ledger-Zeilen mit demselben Zeitstempel (ms) und Länderpaar. Fehlt ein Teil im Ledger noch, ist die "
@@ -1123,14 +957,9 @@ def _order_head(lines: list[dict[str, Any]], t: str, buyer: str, country: str, r
     }
 
 
-def _haendler_data(ctx: Context, country: str, days: int) -> dict[str, Any]:
-    return _cached(["haendler", country, days, *_version(ctx), ctx.state.get("sellers:version")],
-                   lambda: _haendler_load(ctx, country, days))
-
-
 # ── Shopseite ────────────────────────────────────────────────────────────────
 
-SURE = ("eindeutig", "wahrscheinlich", "unsicher")  # „mindestens unsicher“: der Shop passt genau
+SURE = haendler.SURE
 
 
 def _shop_spec(ctx: Context) -> dict[str, Any]:
@@ -1146,26 +975,6 @@ def _shop_spec(ctx: Context) -> dict[str, Any]:
     }
 
 
-def _shop_role(o: dict[str, Any], u: str) -> bool:
-    """Bestellung kommt für Shop u mindestens „unsicher“ in Frage: zugeordnet, oder er fiel genau um ihre Zahl."""
-    if o["status"] not in SURE:
-        return False
-    if o.get("shop_user") == u:
-        return True
-    return o["status"] == "unsicher" and any(c["u"] == u and c["exact"] and not c["excluded"] for c in o["cands"])
-
-
-def _shop_history(ctx: Context, u: str, since: str) -> list[list[Any]]:
-    """Stückzahl des Shops über die Zeit (jede Änderung aus dem Händler-Sync), für die Verlaufslinie."""
-    con, _have = connect(ctx)
-    try:
-        _changes(ctx, con, "username = ?", [u], since)
-        return [[int(t.replace(tzinfo=timezone.utc).timestamp() * 1000), q] for t, q in
-                con.execute("SELECT t1, qty_after FROM ch WHERE qty_after IS NOT NULL ORDER BY t1").fetchall()]
-    finally:
-        con.close()
-
-
 def _shop(ctx: Context, p: dict[str, str]) -> dict[str, Any]:
     u = (p.get("u") or "").strip()
     found = ctx.state.seller_find(u) if u else None
@@ -1174,14 +983,13 @@ def _shop(ctx: Context, p: dict[str, str]) -> dict[str, Any]:
         return {**empty, "note": "Diesen Shop kennt der Händler-Sync nicht (noch nie im Shopverzeichnis gesehen)."}
     country, name, qty, at = found
     days = _int(p.get("days"), ctx.settings.market_days, 1, 365)
-    since = (datetime.now(timezone.utc) - timedelta(days=days)).strftime("%Y-%m-%d %H:%M:%S")
-    data = _haendler_data(ctx, country, days)
-    orders = [o for o in data["orders"] if _shop_role(o, u)]
-    me = next((r for r in data["shops"] if r["username"] == u), None) or {}
+    since = haendler.since_us(days)
+    idx = haendler.current(ctx)
+    orders = _order_links(haendler.shop_orders(idx, country, u, since), country, days) if idx else []
+    me = next(iter(haendler.shops(idx, country, since, user=u)), {}) if idx else {}
     snaps = snapshots.history(ctx, u, 50)
     last = snaps[0] if snaps else {}
-    hist = _cached(["shop-hist", u, since[:13], ctx.state.get("sellers:version"), len(ctx.state.seller_changes())],
-                   lambda: _shop_history(ctx, u, since))
+    hist = haendler.history(idx, u, since) if idx else []
     ext = f"https://store.bricklink.com/{u}"
     return {
         "entity": {
@@ -1221,9 +1029,9 @@ def _shop(ctx: Context, p: dict[str, str]) -> dict[str, Any]:
                         _col("feedback_pct", "positiv", "pct")],
             "rows": snaps,
         }],
-        "note": "Bestellungen = Ledger-Bestellungen aus dem Land des Shops, für die er mindestens „unsicher“ in Frage kommt: "
-                "zugeordnet, oder er fiel im Fenster genau um ihre Stückzahl.",
-        "basis": f"Händler-Sync {country} · " + _basis(ctx, days), "filters": {},
+        "note": ("" if idx else BUILDING + " ") + "Bestellungen = Ledger-Bestellungen aus dem Land des Shops, für die er "
+                "mindestens „unsicher“ in Frage kommt: zugeordnet, oder er fiel im Fenster genau um ihre Stückzahl.",
+        "basis": f"Händler-Sync {country} · " + _basis(ctx, days) + _built(idx), "filters": {}, "enrich": haendler.thumbs,
     }
 
 
@@ -1395,19 +1203,26 @@ def _haendler(ctx: Context, p: dict[str, str]) -> dict[str, Any]:
     countries = {c for c, _l in _countries(ctx)} or {s.shop_country}
     country = p.get("country") if p.get("country") in countries else s.shop_country
     days = _int(p.get("days"), s.market_days, 1, 365)
-    data = _haendler_data(ctx, country, days)
+    idx = haendler.current(ctx)
     if p.get("order"):
-        return _haendler_order(ctx, country, p["order"], next((o for o in data["orders"] if o["key"] == p["order"]), None))
-    st = sellers.status(ctx)
-    since = f"{data['first']:%d.%m. %H:%M}" if data.get("first") else "–"
+        return _haendler_order(ctx, idx, country, p["order"])
+    since_t = haendler.since_us(days)
+    first, _last, windows = haendler.span(idx, country, since_t) if idx else (None, None, 0)
+    st = _cached(["sellers-status", int(time.time() // 60)], lambda: sellers.status(ctx))  # 42 state.db-Lesungen: einmal je Minute
+    since = f"{haendler.dt(first):%d.%m. %H:%M}" if first else "–"
     home_s = (st.get("plan") or {}).get("home_s")
     every = (f"{round(home_s)} s" if home_s < 120 else f"{home_s / 60:.0f} min") if home_s else f"{s.sellers_interval_minutes} min"
-    basis = (f"Händler-Sync seit {since} UTC, {_count(data.get('windows') or 0)} Fenster (eigenes Land etwa alle {every}, "
+    basis = (f"Händler-Sync seit {since} UTC, {_count(windows)} Fenster (eigenes Land etwa alle {every}, "
              f"übrige mindestens alle {s.sellers_rest_minutes} min) · "
-             f"{_count(st['stores'])} Shops in {st['countries']} Ländern · " + _basis(ctx, days))
+             f"{_count(st['stores'])} Shops in {st['countries']} Ländern · "
+             + _cached(["basis", days, int(time.time() // 60)], lambda: _basis(ctx, days)) + _built(idx))
+    note = "" if idx else BUILDING + " "
     if (p.get("view") or "bestellungen") == "shops":
+        now_qty = ctx.state.seller_qty(country)
+        shop_rows = [{**r, "shop": r["name"] or r["username"], "shop_user": r["username"], "qty": (now_qty.get(r["username"]) or (None, None))[1]}
+                     for r in (haendler.shops(idx, country, since_t) if idx else [])]
         return {
-            "rows": data["shops"], "sort": "sold",
+            "rows": shop_rows, "sort": "sold",
             "columns": [_col("shop", "Shop", "shop"), _col("sold", "Abgänge (Stück)", "int"), _col("drops", "Abgänge (Anzahl)", "int"),
                         _col("added", "Zugänge (Stück)", "int"), _col("qty", "Bestand jetzt", "int"),
                         _col("orders_matched", "Bestellungen eindeutig", "int"), _col("value_matched", "Wert eindeutig", "money")],
@@ -1416,30 +1231,39 @@ def _haendler(ctx: Context, p: dict[str, str]) -> dict[str, Any]:
                 {"label": "Abgänge zusammen", "value": sum(r["sold"] for r in rows), "kind": "int",
                  "detail": "Stück, um die die Bestände fielen — Verkäufe, aber auch Umbuchungen und Löschungen"},
             ],
-            "note": "Abgänge und Zugänge sind Änderungen der angezeigten Stückzahl zwischen zwei Abrufen. Ein Abgang ist meist eine "
+            "note": note + "Abgänge und Zugänge sind Änderungen der angezeigten Stückzahl zwischen zwei Abrufen. Ein Abgang ist meist eine "
                     "Bestellung, kann aber auch eine Inventarkorrektur sein; Zugänge sind Neueinstellungen.",
             "basis": basis, "filters": {},
         }
+    columns = [_col("t", "Zeit", "text", facet=False), _col("thumbs", "Teile", "thumbs", False, False),
+               _col("buyer", "Käuferland", "text"), _col("lots", "Lots", "int"), _col("units", "Stück", "int"),
+               _col("value", "Wert", "money"), _col("status", "Zuordnung", "status", options=list(STATUS.values())),
+               _col("shop", "Shop", "shop"),
+               _col("candidates", "Kandidaten (Abgang)", "text", False, facet=False), _col("details", "", "link", False, False)]
+    if idx is not None and first is not None:
+        with idx.db() as db:
+            page = _sql_list(db, "orders", "country = ? AND t > ? AND t <= ?", [country, first, _last], columns, p,
+                             select=haendler.ORDER_COLS, rows=lambda cur: _order_links(haendler.page_rows(cur, idx), country, days),
+                             search="q", default_sort="t", expr={"t": "ts"}, order={"t": "t"},
+                             tie="t, buyer", count="status", notnull=("t",))
+    else:
+        page = {"rows": [], "total": 0, "facets": [], "filters_applied": [], "counts": {}, "sort": "t", "dir": "desc"}
+    n = page.pop("counts")
     return {
-        "rows": data["orders"], "sort": "t",
-        "columns": [_col("t", "Zeit", "text", facet=False), _col("thumbs", "Teile", "thumbs", False, False),
-                    _col("buyer", "Käuferland", "text"), _col("lots", "Lots", "int"), _col("units", "Stück", "int"),
-                    _col("value", "Wert", "money"), _col("status", "Zuordnung", "status", options=list(STATUS.values())),
-                    _col("shop", "Shop", "shop"),
-                    _col("candidates", "Kandidaten (Abgang)", "text", False, facet=False), _col("details", "", "link", False, False)],
-        "summary": lambda rows: [
-            {"label": "Bestellungen im Ledger", "value": len(rows), "kind": "int",
+        **page, "paged": True, "enrich": haendler.thumbs, "columns": columns,
+        "summary": [
+            {"label": "Bestellungen im Ledger", "value": page["total"], "kind": "int",
              "detail": f"Händler aus {country}, seit Beginn des Händler-Syncs"},
-            {"label": "eindeutig zugeordnet", "value": sum(1 for r in rows if r["status"] == "eindeutig"), "kind": "int",
+            {"label": "eindeutig zugeordnet", "value": n.get("eindeutig", 0), "kind": "int",
              "detail": "nur ein Shop im Fenster kommt in Frage"},
-            {"label": "wahrscheinlich", "value": sum(1 for r in rows if r["status"] == "wahrscheinlich"), "kind": "int",
+            {"label": "wahrscheinlich", "value": n.get("wahrscheinlich", 0), "kind": "int",
              "detail": "genau ein Shop verlor genau so viele Teile, andere verloren mehr"},
-            {"label": "unsicher", "value": sum(1 for r in rows if r["status"] == "unsicher"), "kind": "int",
+            {"label": "unsicher", "value": n.get("unsicher", 0), "kind": "int",
              "detail": "mehrere Shops verloren gleich viele Teile im selben Fenster"},
-            {"label": "möglich / kein Treffer", "value": sum(1 for r in rows if r["status"] in ("möglich", "kein Treffer")), "kind": "int",
+            {"label": "möglich / kein Treffer", "value": n.get("möglich", 0) + n.get("kein Treffer", 0), "kind": "int",
              "detail": "Bestellung im Ledger unvollständig oder Shop nicht bewegt"},
         ],
-        "note": "Kandidat = Shop, der im Fenster der Bestellung (Zeit zwischen zwei Abrufen seiner Länderseite) um mindestens ihre "
+        "note": note + "Kandidat = Shop, der im Fenster der Bestellung (Zeit zwischen zwei Abrufen seiner Länderseite) um mindestens ihre "
                 "Stückzahl fiel. eindeutig = nur ein Kandidat; wahrscheinlich = genau einer fiel um genau ihre Stückzahl, andere um "
                 "mehr; unsicher = mehrere passen genau; möglich = nur Kandidaten, die mehr verloren. Shops, deren Abgang schon durch "
                 "eindeutige Bestellungen im selben Fenster erklärt ist, fallen als Kandidat weg. Bestellungen erscheinen, sobald der "
@@ -1460,6 +1284,112 @@ TOOLS: dict[str, tuple[Callable[[Context], dict[str, Any]], Callable[[Context, d
     "teil": (_teil_spec, _teil),
     "umsatz": (_umsatz_spec, _umsatz),
 }
+
+
+def _lower(v: Any) -> str | None:
+    return None if v is None else str(v).lower()
+
+
+def _sql_filter(col: dict[str, Any], expr: str, op: str, raw: str) -> tuple[str, list[Any]] | None:
+    """Ein Spaltenfilter (f.<spalte>.<op>=<wert>) als SQL — dieselbe Bedeutung wie `_matches`."""
+    if col["kind"] in NUMERIC:
+        v = f"coalesce({expr}, 1e308)" if col["kind"] == "days" else expr
+        if op == "empty":
+            return f"{expr} IS NULL", []
+        if op == "notempty":
+            return f"{expr} IS NOT NULL", []
+        if op == "between":
+            lo, _, hi = raw.partition("..")
+            a, b = _number(lo), _number(hi)
+            return f"{v} IS NOT NULL AND ({v} >= ? OR ? IS NULL) AND ({v} <= ? OR ? IS NULL)", [a, a, b, b]
+        x = _number(raw)
+        sym = {"gt": ">", "ge": ">=", "lt": "<", "le": "<=", "eq": "=", "ne": "!="}.get(op)
+        return (f"{v} {sym} ?", [x]) if x is not None and sym else None
+    if col["kind"] not in FACET_KINDS | {"shop", "link"}:
+        return None  # Teil-/Bereichs-Spalten gibt es in SQL-Listen nicht
+    needle = raw.strip().lower()
+    # ASCII-Suchtext: SQLites eingebautes lower() reicht (C statt Python je Zeile, Index bleibt deckend). Abweichen
+    # könnte es nur bei „İ“ und dem Kelvin-Zeichen, deren Python-Kleinschreibung ASCII enthält.
+    text = f"{'lower' if needle.isascii() else 'pylower'}(coalesce({expr}, ''))"
+    return {"empty": (f"trim(coalesce({expr}, '')) = ''", []), "notempty": (f"trim(coalesce({expr}, '')) != ''", []),
+            "eq": (f"{text} = ?", [needle]), "ne": (f"{text} != ?", [needle]),
+            "starts": (f"substr({text}, 1, length(?)) = ?", [needle, needle]),
+            "notcontains": (f"instr({text}, ?) = 0", [needle])}.get(op, (f"instr({text}, ?) > 0", [needle]))
+
+
+def _sql_list(db: Any, source: str, base: str, args: list[Any], columns: list[dict[str, Any]], p: dict[str, str],
+              select: str, rows: Callable[[Any], list[dict[str, Any]]], search: tuple[str, ...] | str, default_sort: str,
+              expr: dict[str, str] | None = None, order: dict[str, str] | None = None, tie: str = "",
+              count: str | None = None, notnull: tuple[str, ...] = ()) -> dict[str, Any]:
+    """Wie run(), aber in SQLite: Suche, Spaltenfilter, Facetten, Zählung, Sortierung und Limit über eine indizierte
+    Abfrage; nur die gezeigten Zeilen gehen nach Python. Für Listen mit Zehntausenden Zeilen (Händler), die run()
+    je Aufruf in Python filtern müsste. `expr`: Spalte → SQL-Ausdruck für Filter, `order`: für Sortierung,
+    `count`: Spalte, deren Werte für die Kennzahlen gezählt werden (Ergebnis in `counts`). `search` als Text: eine Spalte,
+    die den Suchtext schon in Kleinbuchstaben enthält. `notnull`: Sortierspalten ohne NULL — ohne den NULL-Vorsatz im
+    ORDER BY läuft die Sortierung über den Index und bricht nach `limit` Zeilen ab."""
+    expr, order = expr or {}, order or {}
+    db.create_function("pylower", 1, _lower, deterministic=True)  # Unicode-genau wie Pythons lower()
+    conds: list[tuple[str | None, str, list[Any]]] = [(None, base, list(args))]
+    q = (p.get("q") or "").strip().lower()
+    if q:
+        text = search if isinstance(search, str) else "pylower(" + " || ' ' || ".join(f"coalesce({f}, '')" for f in search) + ")"
+        conds.append((None, f"instr({text}, ?) > 0", [q]))
+    by_key = {c["key"]: c for c in columns if c.get("filter", True)}
+    applied = []
+    for k, raw in p.items():
+        if not k.startswith("f.") or k.count(".") < 2:
+            continue
+        _, key, op = k.split(".", 2)
+        col = by_key.get(key)
+        if col is None:
+            continue
+        sql = _sql_filter(col, expr.get(key, key), op, raw)
+        if sql:
+            conds.append((key, *sql))
+        applied.append({"key": key, "op": op, "value": raw})
+
+    def where(skip: str | None = None) -> tuple[str, list[Any]]:
+        use = [c for c in conds if c[0] is None or c[0] != skip]
+        return " AND ".join(f"({c[1]})" for c in use), [a for c in use for a in c[2]]
+
+    w, wa = where()
+    counts: dict[Any, int] = {}
+    if count:
+        counts = dict(db.execute(f"SELECT {expr.get(count, count)}, count(*) FROM {source} WHERE {w} GROUP BY 1", wa).fetchall())
+        total = sum(counts.values())
+    else:
+        total = db.execute(f"SELECT count(*) FROM {source} WHERE {w}", wa).fetchone()[0]
+    facets = []
+    for col in columns:
+        key = col["key"]
+        if col.get("facet") is False or not col.get("filter", True) or (col["kind"] not in FACET_KINDS and not col.get("options")):
+            continue
+        e = expr.get(key, key)
+        if key == count and not any(c[0] == key for c in conds):
+            got = counts
+        else:
+            fw, fa = where(skip=key)
+            got = dict(db.execute(f"SELECT {e}, count(*) FROM {source} WHERE {fw} GROUP BY 1", fa).fetchall())
+        sub = sum(got.values())
+        values = {str(v): n for v, n in got.items() if v not in (None, "")}
+        if col.get("options"):
+            vals = [[v, values.get(v, 0)] for v in col["options"]]
+        elif 2 <= len(values) <= FACET_MAX and (col.get("facet") or len(values) * 2 <= sub):
+            vals = [[v, n] for v, n in sorted(values.items(), key=lambda kv: (-kv[1], kv[0]))]
+        else:
+            continue
+        facets.append({"key": key, "label": col["label"], "values": vals, "total": sub, "selected": p.get(f"f.{key}.eq", "")})
+    keys = {c["key"]: c for c in columns if c.get("sort")}
+    sort = p.get("sort") if p.get("sort") in keys else default_sort
+    desc = p.get("dir", "desc") != "asc"
+    col = keys.get(sort) or {"kind": "num"}
+    se = order.get(sort) or (expr.get(sort, sort) if col["kind"] in NUMERIC else f"pylower({expr.get(sort, sort)})")
+    limit = _int(p.get("limit"), 200, 1, 2000)
+    nulls = "" if sort in notnull else f"({se}) IS NULL, "
+    cur = db.execute(f"SELECT {select} FROM {source} WHERE {w} ORDER BY {nulls}{se} {'DESC' if desc else 'ASC'}"
+                     + (f", {tie}" if tie else "") + " LIMIT ?", [*wa, limit])
+    return {"rows": rows(cur), "total": total, "facets": facets, "filters_applied": applied, "counts": counts,
+            "sort": sort, "dir": "desc" if desc else "asc"}
 
 
 def wanted_list_xml(rows: list[dict[str, Any]]) -> bytes:
@@ -1589,6 +1519,13 @@ def run(ctx: Context, name: str, params: dict[str, str] | None = None) -> dict[s
         if c["default"] is not None:
             p.setdefault(c["key"], c["default"])
     res = TOOLS[name][1](ctx, p)
+    if res.pop("paged", False):
+        # Suche, Spaltenfilter, Facetten, Zählung, Sortierung und Limit hat das Werkzeug schon in SQL erledigt (_sql_list).
+        enrich = res.pop("enrich", None)
+        res.pop("filters", None)
+        if enrich:
+            enrich(res["rows"])
+        return {"name": name, "title": sp["title"], **res, "params": p, "currency": ctx.settings.currency}
     rows = res.pop("rows")
     # Katalognamen kommen von BrickLink HTML-kodiert („&#40;“) — einmal zentral lesbar machen.
     for r in rows:

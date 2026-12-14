@@ -15,7 +15,7 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from typing import Any
 from urllib.parse import parse_qsl, urlsplit
 
-from . import api, graph, jobs, reports, sellers, snapshots, tools, ui
+from . import api, graph, haendler, jobs, reports, sellers, snapshots, tools, ui
 from .context import Context
 from .state import Quota, quota_day
 
@@ -299,6 +299,7 @@ def _warm(ctx: Context) -> None:
     app = App(ctx)
     while True:
         try:
+            haendler.current(ctx, wait=0)  # Händler-Zuordnung im Hintergrund neu rechnen, sobald neue Daten da sind
             for shop in ["", *(st.slug for st in ctx.settings.bl.stores)]:
                 app.overview_page(shop)
             graph.get(ctx, wait=0)  # Map-Index im Hintergrund bauen/erneuern, bevor jemand klickt

@@ -1386,6 +1386,16 @@ def test_sellers() -> None:
     shops = {r["username"]: r for r in tools.run(ctx, "haendler", {"country": "DE", "days": "2", "view": "shops"})["rows"]}
     assert (shops["a"]["sold"], shops["a"]["drops"], shops["a"]["orders_matched"], shops["a"]["qty"]) == (15, 2, 2, 85), shops["a"]
     assert shops["c"]["added"] == 3 and shops["b"]["sold"] == 10, shops
+    # Vollständigkeit: Fenster 1 — A und B je −10, nur Kandidaten der unsicheren FR-Bestellung; Fenster 2 — A −5,
+    # eindeutig zugeordnet DE 5 + US 2 ≥ 5 → vollständig. Tage nach UTC: die Fenster können über Mitternacht fallen.
+    cov = tools.run(ctx, "haendler", {"country": "DE", "days": "2", "view": "vollstaendigkeit"})
+    tot = {k: sum(r[k] for r in cov["rows"]) for k in (*haendler.COVER, "drops", "units", "explained")}
+    assert tot == {"full": 1, "likely": 0, "partial": 0, "unsure": 2, "none_": 0, "drops": 3, "units": 25, "explained": 5}, tot
+    assert [t["value"] for t in cov["summary"]] == [3, 33.3, 33.3, 0.0, 66.7], cov["summary"]
+    ch = cov["chart"]  # Säulen je Tag: drei erklärte Klassen in % der Abgänge des Tages, zusammen ≤ 100
+    assert [s[0] for s in ch["series"]] == ["vollständig – eindeutig", "vollständig – mit wahrscheinlichen", "teilweise erklärt"], ch
+    assert ch["days"] == [r["day"] for r in cov["rows"]] and len(ch["extra"]) == len(ch["days"]), ch
+    assert all(sum(s[2][i] for s in ch["series"]) <= 100 for i in range(len(ch["days"]))), ch
     # Facetten kommen mit jeder Liste: Zuordnung mit fester Reihenfolge und Anzahl.
     fac = {f["key"]: f for f in res["facets"]}
     assert [v for v, _n in fac["status"]["values"]] == ["eindeutig", "wahrscheinlich", "unsicher", "möglich", "kein Treffer"], fac

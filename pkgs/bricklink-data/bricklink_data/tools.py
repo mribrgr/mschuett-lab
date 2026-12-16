@@ -869,7 +869,7 @@ def _haendler_spec(ctx: Context) -> dict[str, Any]:
         "shop": False,
         "controls": [
             {"key": "view", "label": "Ansicht", "kind": "segments", "default": "bestellungen",
-             "options": [["bestellungen", "Bestellungen zuordnen"], ["shops", "Aktivste Shops"]]},
+             "options": [["bestellungen", "Bestellungen zuordnen"], ["shops", "Aktivste Shops"], ["vollstaendigkeit", "Vollständigkeit"]]},
             {"key": "country", "label": "Land", "kind": "select", "default": ctx.settings.shop_country, "options": countries},
             _days_control(ctx),
             {"key": "q", "label": "Suche", "kind": "search", "default": "", "placeholder": "Shop oder Käuferland"},
@@ -891,6 +891,67 @@ def _order_links(rows: list[dict[str, Any]], country: str, days: int) -> list[di
 def _built(idx: haendler.Index | None) -> str:
     at = (idx.info.get("at") if idx else None)
     return f" · Zuordnung gerechnet {datetime.fromtimestamp(at, timezone.utc):%d.%m. %H:%M} UTC" if at else ""
+
+
+def _share(n: int, of: int) -> float | None:
+    return round(100 * n / of, 1) if of else None
+
+
+COVER_SERIES = (("full", "vollständig – eindeutig", "var(--q1)"), ("likely", "vollständig – mit wahrscheinlichen", "var(--q2)"),
+                ("partial", "teilweise erklärt", "var(--q3)"))
+
+
+def _haendler_cover(ctx: Context, idx: haendler.Index | None, country: str, since_t: int, note: str, basis: str) -> dict[str, Any]:
+    """Wie vollständig die Abgänge eines Landes je Tag durch zugeordnete Bestellungen erklärt sind (haendler._cover)."""
+    rows = []
+    for d in haendler.coverage(idx, country, since_t) if idx else []:
+        n = sum(d[c] for c in haendler.COVER)
+        rows.append({**d, "drops": n, "full_pct": _share(d["full"], n), "sure_pct": _share(d["full"] + d["likely"], n),
+                     "partial_pct": _share(d["partial"], n), "open_pct": _share(d["unsure"] + d["none_"], n),
+                     "explained_pct": _share(d["explained"], d["units"])})
+    # Säulen je Tag (Zeichnung im Browser, ui.TOOL_JS chart): die drei erklärten Klassen gestapelt, Rest bis 100 % im Tooltip.
+    chart = {
+        "title": "Anteil der Abgänge je Tag, die zugeordnete Bestellungen erklären — der Rest bis 100 % ist nicht zugeordnet",
+        "kind": "pct", "days": [r["day"] for r in rows], "total": "erklärt zusammen",
+        "series": [[label, color, [_share(r[k], r["drops"]) or 0 for r in rows]] for k, label, color in COVER_SERIES],
+        "extra": [[["nicht zugeordnet", f"{r['open_pct'] or 0:.1f} %".replace(".", ","), None], ["Abgänge", _count(r["drops"]), None]]
+                  for r in rows],
+    } if rows else None
+
+    def summary(rs: list[dict[str, Any]]) -> list[dict[str, Any]]:
+        n = sum(r["drops"] for r in rs)
+        tot = {k: sum(r[k] for r in rs) for k in haendler.COVER}
+        return [
+            {"label": "Abgänge", "value": n, "kind": "int", "detail": f"Bestandsrückgänge je Shop und Abruf-Fenster, Händler aus {country}"},
+            {"label": "vollständig – eindeutig", "value": _share(tot["full"], n), "kind": "pct",
+             "detail": f"{_count(tot['full'])} Abgänge ganz durch eindeutig zugeordnete Bestellungen erklärt"},
+            {"label": "vollständig – mit wahrscheinlichen", "value": _share(tot["full"] + tot["likely"], n), "kind": "pct",
+             "detail": f"{_count(tot['full'] + tot['likely'])} Abgänge"},
+            {"label": "teilweise erklärt", "value": _share(tot["partial"], n), "kind": "pct",
+             "detail": f"{_count(tot['partial'])} Abgänge, zugeordnete Bestellungen decken nur einen Teil"},
+            {"label": "nicht zugeordnet", "value": _share(tot["unsure"] + tot["none_"], n), "kind": "pct",
+             "detail": f"{_count(tot['none_'])} ohne passende Bestellung, {_count(tot['unsure'])} nur Kandidat einer unsicheren"},
+        ]
+
+    prog = ctx.state.get("sales:progress") or {}
+    ledger = (f" · Ledger: {_count(prog['fetched_total'])} von {_count(prog['targets'])} Teil-Farben je Zustand mindestens einmal abgefragt"
+              + (f", Erstdurchlauf noch etwa {prog['days_left']:.0f} Tage" if prog.get("days_left") else "")) if prog.get("targets") else ""
+    return {
+        "rows": rows, "sort": "day", "chart": chart,
+        "columns": [_col("day", "Tag (UTC)", "text", facet=False), _col("drops", "Abgänge", "int"),
+                    _col("full_pct", "vollständig – eindeutig", "pct"), _col("sure_pct", "vollständig – mit wahrscheinl.", "pct"),
+                    _col("partial_pct", "teilweise", "pct"), _col("open_pct", "nicht zugeordnet", "pct"),
+                    _col("units", "Stück", "int"), _col("explained_pct", "Stück erklärt", "pct")],
+        "summary": summary,
+        "note": note + "Ein Abgang ist der Rückgang der Stückzahl eines Shops zwischen zwei Abrufen seiner Länderseite. Vollständig = die "
+                "dem Shop zugeordneten Bestellungen dieses Fensters ergeben zusammen den ganzen Abgang (eindeutig: nur eindeutig "
+                "zugeordnete; mit wahrscheinlichen: auch die, bei denen genau ein Shop genau passt). Teilweise = sie decken nur einen "
+                "Teil, die übrigen Bestellungen fehlen dem Ledger noch. Ein Tag wird nachträglich vollständiger, sobald der Ledger die "
+                "verkauften Teile erneut abgefragt hat — die jüngsten Tage sind deshalb immer am lückenhaftesten. Abgänge sind "
+                "Nettowerte und enthalten auch Inventarkorrekturen; 100 % sind nicht erreichbar. Stück erklärt: Anteil der "
+                "abgegangenen Stück, den zugeordnete Bestellungen abdecken (große Abgänge wiegen schwer).",
+        "basis": basis + ledger, "filters": {},
+    }
 
 
 BUILDING = "Die Zuordnung wird gerade neu gerechnet (dauert beim ersten Mal etwa eine Minute) — gleich noch einmal laden."
@@ -1217,6 +1278,8 @@ def _haendler(ctx: Context, p: dict[str, str]) -> dict[str, Any]:
              f"{_count(st['stores'])} Shops in {st['countries']} Ländern · "
              + _cached(["basis", days, int(time.time() // 60)], lambda: _basis(ctx, days)) + _built(idx))
     note = "" if idx else BUILDING + " "
+    if p.get("view") == "vollstaendigkeit":
+        return _haendler_cover(ctx, idx, country, since_t, note, basis)
     if (p.get("view") or "bestellungen") == "shops":
         now_qty = ctx.state.seller_qty(country)
         shop_rows = [{**r, "shop": r["name"] or r["username"], "shop_user": r["username"], "qty": (now_qty.get(r["username"]) or (None, None))[1]}

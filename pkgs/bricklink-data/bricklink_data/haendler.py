@@ -11,7 +11,8 @@ Paar-Tabelle Bestellung × Shop mit 2,8 Mio Zeilen (US allein 2 Mio: stündliche
 Fenster in Python (ein Fenster hat höchstens einige hundert Abgänge).
 
 Build-Verzeichnis <data_dir>/haendler/<id>/:
-  index.db           SQLite: Bestellungen mit Zuordnung, Abgänge je Fenster, Shop-Bewegung je Stunde, Verlauf
+  index.db           SQLite: Bestellungen mit Zuordnung, Abgänge je Fenster, Shop-Bewegung je Stunde, Verlauf,
+                     Vollständigkeit je Land und Tag (wie viel der Abgänge zugeordnete Bestellungen erklären)
   lines/<Land>.parquet  die Ledger-Positionen dieser Bestellungen, nach Zeit sortiert — für die Bestellseite
 Zeiten sind ganzzahlige Mikrosekunden seit 1970 (UTC), damit Fenster und Schlüssel exakt vergleichbar bleiben.
 """
@@ -40,7 +41,7 @@ from .reports import IMG, connect
 
 log = logging.getLogger("bricklink-data.haendler")
 
-FORMAT = 2  # Aufbau des Index; erhöhen erzwingt beim nächsten Aufruf einen Neubau
+FORMAT = 3  # Aufbau des Index; erhöhen erzwingt beim nächsten Aufruf einen Neubau
 STATUS = {"eindeutig": "eindeutig", "wahrscheinlich": "wahrscheinlich", "unsicher": "unsicher", "moeglich": "möglich",
           "keiner": "kein Treffer"}
 SURE = ("eindeutig", "wahrscheinlich", "unsicher")  # „mindestens unsicher“: der Shop passt genau
@@ -69,6 +70,11 @@ CREATE TABLE shop_day (
     PRIMARY KEY (country, day, username)
 ) WITHOUT ROWID;
 CREATE TABLE hist (username TEXT, t1 INTEGER, qty INTEGER);
+-- Vollständigkeit je Land und Tag (Tag des Abrufs): Abgänge je Klasse (COVER), Stück, davon durch zugeordnete Bestellungen erklärt.
+CREATE TABLE cover_day (
+    country TEXT, day INTEGER, full INTEGER, likely INTEGER, partial INTEGER, unsure INTEGER, none_ INTEGER,
+    units INTEGER, explained INTEGER, PRIMARY KEY (country, day)
+) WITHOUT ROWID;
 """
 INDEXES = """
 CREATE INDEX orders_key ON orders (key);
@@ -195,6 +201,35 @@ def _window(orders: list[dict[str, Any]], drops: list[tuple[str, str | None, int
     for o in orders:
         o["cands"] = [{"u": u, "n": n, "drop": d, "t0": t0} for u, n, t0, d in drops if t0 < o["t"] and d >= o["units"]]
     resolve(orders)
+
+
+COVER = ("full", "likely", "partial", "unsure", "none_")
+
+
+def _cover(cover: dict[int, list[int]], w: int, drops: list[tuple[str, str | None, int, int]], orders: list[dict[str, Any]]) -> None:
+    """Abgänge eines Fensters nach Vollständigkeit zählen (in `cover[Tag]`: COVER…, Stück, erklärte Stück).
+
+      full    — eindeutig zugeordnete Bestellungen des Shops ergeben zusammen mindestens den Abgang;
+      likely  — erst mit den wahrscheinlich zugeordneten;
+      partial — zugeordnete Bestellungen erklären nur einen Teil;
+      unsure  — keine zugeordnet, aber der Shop passt genau zu einer „unsicheren“ Bestellung;
+      none_   — keine Bestellung im Ledger, die zu diesem Abgang passt.
+    „Mindestens“, weil Abgänge Nettowerte sind: ein Shop, der im Fenster auch einstellte, fiel sichtbar weniger."""
+    sure: dict[str, int] = defaultdict(int)
+    prob: dict[str, int] = defaultdict(int)
+    unsure: set[str] = set()
+    for o in orders:
+        if o["shop"] is not None:
+            prob[o["shop"]["u"]] += o["units"]
+            if o["status"] == "eindeutig":
+                sure[o["shop"]["u"]] += o["units"]
+        elif o["status"] == "unsicher":
+            unsure.update(c["u"] for c in o["live"] if c["exact"])
+    row = cover.setdefault(w // DAY * DAY, [0] * (len(COVER) + 2))
+    for u, _n, _t0, d in drops:
+        row[0 if sure[u] >= d else 1 if prob[u] >= d else 2 if prob[u] else 3 if u in unsure else 4] += 1
+        row[5] += d
+        row[6] += min(prob[u], d)
 
 
 def _shown(o: dict[str, Any]) -> tuple[str | None, str]:
@@ -338,8 +373,6 @@ def _orders(con: Any, db: sqlite3.Connection, lines: str) -> int:
     total = 0
     for (country,) in con.execute("SELECT DISTINCT country FROM d ORDER BY 1").fetchall():
         path = os.path.join(lines, f"{country}.parquet")
-        if not os.path.isfile(path):
-            continue
         wins = [t1 for (t1,) in con.execute("SELECT DISTINCT t1 FROM ch WHERE country = ? ORDER BY 1", [country]).fetchall()]
         by_w: dict[int, list[tuple[str, str | None, int, int]]] = defaultdict(list)
         first = None
@@ -349,19 +382,23 @@ def _orders(con: Any, db: sqlite3.Connection, lines: str) -> int:
             first = t0 if first is None else min(first, t0)
         # Eine Bestellung gehört ins Fenster des ersten Abrufs danach; vor dem ersten Abgang des Landes und
         # nach dem letzten Abruf gibt es keins.
+        # Ohne Positionsdatei (kein Ledger-Verkauf aus dem Land) bleiben alle Abgänge unerklärt — zählen aber mit.
         rows = con.execute(f"""
             SELECT epoch_us(t) AS t, buyer, count(*), sum(qty), round(sum(qty * price), 2),
                    to_json(max_by([item_type, item_no, CAST(color_id AS VARCHAR), CAST(qty AS VARCHAR), name], qty * price, 5))
-            FROM read_parquet('{path}') WHERE t > make_timestamp(?) GROUP BY t, buyer ORDER BY t, buyer""", [first]).fetchall()
+            FROM read_parquet('{path}') WHERE t > make_timestamp(?) GROUP BY t, buyer ORDER BY t, buyer""", [first]).fetchall() \
+            if os.path.isfile(path) else []
         groups: dict[int, list[dict[str, Any]]] = defaultdict(list)
         for t, buyer, lots, units, value, top in rows:
             i = bisect.bisect_left(wins, t)
             if i < len(wins):
                 groups[wins[i]].append({"t": t, "buyer": buyer, "lots": lots, "units": units, "value": value, "w": wins[i], "top": top})
         out, exact, tops = [], [], []
-        for w in sorted(groups):
-            orders = groups.pop(w)  # nach dem Fenster freigeben: US hat ~2 Mio Kandidaten über alle Fenster
+        cover: dict[int, list[int]] = {}
+        for w in sorted(groups.keys() | by_w.keys()):
+            orders = groups.pop(w, [])  # nach dem Fenster freigeben: US hat ~2 Mio Kandidaten über alle Fenster
             _window(orders, by_w.get(w, []))
+            _cover(cover, w, by_w.get(w, []), orders)
             for o in orders:
                 label, text = _shown(o)
                 shop = o["shop"]
@@ -374,6 +411,8 @@ def _orders(con: Any, db: sqlite3.Connection, lines: str) -> int:
         db.executemany(f"INSERT INTO orders VALUES ({','.join('?' * 15)})", out)
         db.executemany("INSERT INTO tops VALUES (?,?)", tops)
         db.executemany("INSERT INTO exact VALUES (?,?,?,?)", exact)
+        db.executemany(f"INSERT INTO cover_day VALUES ({','.join('?' * (len(COVER) + 4))})",
+                       [(country, day, *v) for day, v in sorted(cover.items())])
         total += len(out)
     return total
 
@@ -550,6 +589,14 @@ def shops(idx: Index, country: str, since: int, user: str | None = None) -> list
     return [{"username": u, "name": n, "sold": sold or 0, "drops": drops or 0, "added": added or 0,
              "orders_matched": matched.get(u, (0, 0))[0], "value_matched": matched.get(u, (0, 0.0))[1]}
             for u, n, _h, sold, drops, added in moved if (sold or 0) > 0 or (added or 0) > 0]
+
+
+def coverage(idx: Index, country: str, since: int) -> list[dict[str, Any]]:
+    """Vollständigkeit je Tag seit dem Tag von `since`: Abgänge je Klasse (COVER), Stück, davon erklärt."""
+    with idx.db() as db:
+        rows = db.execute(f"SELECT day, {', '.join(COVER)}, units, explained FROM cover_day WHERE country = ? AND day >= ? ORDER BY day",
+                          (country, since // DAY * DAY)).fetchall()
+    return [{"day": dt(r[0]).strftime("%Y-%m-%d"), **dict(zip(COVER, r[1:6])), "units": r[6], "explained": r[7]} for r in rows]
 
 
 def history(idx: Index, u: str, since: int) -> list[list[Any]]:

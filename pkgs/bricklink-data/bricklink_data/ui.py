@@ -28,7 +28,7 @@ CSS = """
 --ink:#111a1c;--ink-2:#4d5c60;--hair:#e1e7e8;--axis:#b4c0c2;--border:rgba(17,40,45,.13);--field:#7d8c90;
 --accent:#006e7e;--accent-ink:#005866;--accent-hover:#005866;--on-accent:#ffffff;
 --wash:rgba(0,136,160,.10);--wash-2:rgba(0,136,160,.18);--track:#c4e3e8;
---s1:#0088a0;--s2:#b8860b;
+--s1:#0088a0;--s2:#b8860b;--q1:#005866;--q2:#0088a0;--q3:#6bb8c5;
 --good:#1e8f3e;--good-ink:#16702f;--warning:#e3a008;--critical:#cf2f3a;--crit-ink:#b3232d;
 --sh-1:0 1px 2px rgba(16,40,45,.05);--sh-pop:0 8px 28px rgba(16,40,45,.16)}
 
@@ -38,7 +38,7 @@ CSS = """
 --ink:#e3eaeb;--ink-2:#9aabaf;--hair:#242e31;--axis:#3a484c;--border:rgba(190,230,236,.12);--field:#5f7176;
 --accent:#3fbfd0;--accent-ink:#6fd3e0;--accent-hover:#6fd3e0;--on-accent:#04232a;
 --wash:rgba(34,169,189,.13);--wash-2:rgba(34,169,189,.24);--track:#12505b;
---s1:#22a9bd;--s2:#c08f20;
+--s1:#22a9bd;--s2:#c08f20;--q1:#8fe0ea;--q2:#22a9bd;--q3:#17616d;
 --good:#3fbf5f;--good-ink:#5fd17a;--warning:#f0b429;--critical:#f0646c;--crit-ink:#ff8a90;
 --sh-1:0 1px 2px rgba(0,0,0,.3);--sh-pop:0 10px 32px rgba(0,0,0,.5)}}
 :root[data-theme="dark"]{color-scheme:dark;
@@ -46,7 +46,7 @@ CSS = """
 --ink:#e3eaeb;--ink-2:#9aabaf;--hair:#242e31;--axis:#3a484c;--border:rgba(190,230,236,.12);--field:#5f7176;
 --accent:#3fbfd0;--accent-ink:#6fd3e0;--accent-hover:#6fd3e0;--on-accent:#04232a;
 --wash:rgba(34,169,189,.13);--wash-2:rgba(34,169,189,.24);--track:#12505b;
---s1:#22a9bd;--s2:#c08f20;
+--s1:#22a9bd;--s2:#c08f20;--q1:#8fe0ea;--q2:#22a9bd;--q3:#17616d;
 --good:#3fbf5f;--good-ink:#5fd17a;--warning:#f0b429;--critical:#f0646c;--crit-ink:#ff8a90;
 --sh-1:0 1px 2px rgba(0,0,0,.3);--sh-pop:0 10px 32px rgba(0,0,0,.5)}
 
@@ -127,6 +127,8 @@ svg.chart .base{stroke:var(--axis);stroke-width:1}
 svg.chart .hit{fill:transparent;cursor:default}
 svg.chart .hit:focus-visible{outline:none;fill:var(--wash)}
 svg.chart g.col:hover path{opacity:.85}
+.clegend{display:flex;flex-wrap:wrap;gap:4px 16px;margin:6px 0 2px;color:var(--ink-2);font-size:var(--fs-s)}
+.clegend span{display:inline-flex;align-items:center;gap:6px}.clegend em{width:10px;height:10px;border-radius:2px;display:inline-block}
 .small-multiples{display:grid;gap:16px}
 #tip{position:fixed;pointer-events:none;background:var(--surface);color:var(--ink);border:1px solid var(--border);border-radius:var(--r-m);
 padding:8px 10px;font-size:12.5px;box-shadow:var(--sh-pop);display:none;z-index:9;min-width:150px}
@@ -349,10 +351,10 @@ l.appendChild(document.createTextNode(name));const v=document.createElement('str
 tip.style.display='block';move(e)}
 function move(e){const w=tip.offsetWidth,h=tip.offsetHeight;let x=e.clientX+14,y=e.clientY+14;
 if(x+w>innerWidth-8)x=e.clientX-w-14;if(y+h>innerHeight-8)y=e.clientY-h-14;tip.style.left=x+'px';tip.style.top=y+'px'}
-document.querySelectorAll('[data-tip]').forEach(el=>{el.addEventListener('pointerenter',e=>show(e,el));
+window.tips=root=>root.querySelectorAll('[data-tip]').forEach(el=>{el.addEventListener('pointerenter',e=>show(e,el));
 el.addEventListener('pointermove',move);el.addEventListener('pointerleave',()=>tip.style.display='none');
 el.addEventListener('focus',e=>{const b=el.getBoundingClientRect();show({clientX:b.right,clientY:b.top},el)});
-el.addEventListener('blur',()=>tip.style.display='none')})})();
+el.addEventListener('blur',()=>tip.style.display='none')});window.tips(document)})();
 """
 
 
@@ -606,6 +608,24 @@ const a=el('a',null,String(v));a.href=href;if(/^https?:/.test(href)){a.target='_
 else if(href.startsWith('/w/'+spec.name+'?')){const u=new URL(href,location.origin);a.href='?'+new URLSearchParams({...Object.fromEntries(qs()),...Object.fromEntries(u.searchParams)}).toString();
 a.onclick=ev=>{if(ev.metaKey||ev.ctrlKey||ev.shiftKey)return;ev.preventDefault();go({...st,...Object.fromEntries(u.searchParams)})}}
 c.append(a);return c}
+// Gestapelte Säulen je Tag aus JSON {title, kind, days, series:[[Name, Farbe, Werte]], total, extra} — gebaut wie
+// ui.stacked_columns (≤ 24 px, 2 px Lücke, 4 px gerundetes Ende, Haarlinien-Raster, Tooltip je Säule), nur DOM-Knoten und textContent.
+function chart(c){const b=$('chart');b.replaceChildren();b.hidden=!c;if(!c)return;b.append(el('div','sub',c.title));
+const lg=el('div','clegend');for(const [n,col] of c.series){const s=el('span'),k=el('em');k.style.background=col;s.append(k,document.createTextNode(n));lg.append(s)}
+b.append(lg);const ns='http://www.w3.org/2000/svg',w=560,h=190,L=44,R=8,T=10,B=24,pw=w-L-R,ph=h-T-B,n=c.days.length,f=v=>fmt(c.kind,v),
+tot=c.days.map((_d,i)=>c.series.reduce((a,s)=>a+s[2][i],0)),mx=Math.max(1,...tot),m=10**Math.floor(Math.log10(mx/5)),
+st=[1,2,2.5,5,10].map(s=>s*m).find(v=>v>=mx/5),top=st*Math.ceil(mx/st),y=v=>T+ph-ph*v/top,band=pw/Math.max(1,n),bw=Math.min(24,band*.62),
+svg=document.createElementNS(ns,'svg'),mk=(p,nm,a,t)=>{const q=document.createElementNS(ns,nm);for(const k in a)q.setAttribute(k,a[k]);if(t!=null)q.textContent=t;p.append(q);return q},
+P=v=>v.toFixed(1);svg.setAttribute('viewBox','0 0 '+w+' '+h);svg.setAttribute('class','chart');svg.setAttribute('role','img');svg.setAttribute('aria-label',c.title);
+const g=mk(svg,'g',{class:'grid'});for(let i=0;i*st<=top+1e-9;i++){const v=i*st;mk(g,'line',{x1:L,x2:w-R,y1:P(y(v)),y2:P(y(v))});mk(g,'text',{x:L-6,y:P(y(v)+4),'text-anchor':'end'},f(v))}
+c.days.forEach((d,i)=>{const x=L+band*i+(band-bw)/2,col=mk(svg,'g',{class:'col'}),segs=c.series.filter(s=>s[2][i]>0);let base=T+ph;
+segs.forEach((s,j)=>{const hg=ph*s[2][i]/top,y0=base-hg,y1=base-(j?2:0);base-=hg;if(y1-y0<.5)return;
+const r=j===segs.length-1&&y1-y0>4?4:0;mk(col,'path',{fill:s[1],d:r?'M'+P(x)+','+P(y1)+' V'+P(y0+r)+' Q'+P(x)+','+P(y0)+' '+P(x+r)+','+P(y0)+' H'+P(x+bw-r)+
+' Q'+P(x+bw)+','+P(y0)+' '+P(x+bw)+','+P(y0+r)+' V'+P(y1)+' Z':'M'+P(x)+','+P(y1)+' V'+P(y0)+' H'+P(x+bw)+' V'+P(y1)+' Z'})});
+const rows=c.series.map(s=>[s[0],f(s[2][i]),s[1]]).concat([[c.total,f(tot[i]),null]],(c.extra||[])[i]||[]);
+mk(svg,'rect',{class:'hit',tabindex:0,x:P(L+band*i),y:T,width:P(band),height:ph,'data-tip':JSON.stringify({t:d,r:rows})});
+if(n<=8||i%Math.max(1,Math.floor(n/7))===0||i===n-1)mk(svg,'text',{x:P(L+band*i+band/2),y:h-6,'text-anchor':'middle'},d.slice(8,10)+'.'+d.slice(5,7)+'.')});
+mk(svg,'line',{class:'base',x1:L,x2:w-R,y1:T+ph,y2:T+ph});b.append(svg);if(window.tips)window.tips(b)}
 function extra(xs){const box=$('extra');box.replaceChildren();for(const x of (Array.isArray(xs)?xs:xs?[xs]:[]))extraOne(box,x)}
 function extraOne(box,x){if(!x||!x.rows)return;box.append(el('h2',null,x.title));
 const t=el('table'),h=el('tr');for(const col of x.columns)h.append(el('th',['text','link','item'].includes(col.kind)?'':'n',col.label));
@@ -651,7 +671,7 @@ $('count').textContent=res.total.toLocaleString('de-DE')+' Treffer'+(res.total>r
 $('more').hidden=res.total<=res.rows.length;$('note').textContent=res.note||'';$('basis').textContent=res.basis||'';
 const ex=$('export');ex.hidden=!res.export;if(res.export){ex.textContent=res.export.label;
 const q=qs();q.delete('limit');ex.href=res.export.href+'?'+q.toString();ex.setAttribute('download',res.name+'-wanted-list.xml')}
-extra(res.extra);const bk=$('back');bk.hidden=!(detail&&st[detail]);
+extra(res.extra);chart(res.chart);const bk=$('back');bk.hidden=!(detail&&st[detail]);
 bk.onclick=()=>{const n={...st};delete n[detail];go(n)};
 $('empty').hidden=res.rows.length>0;
 for(const k in res.auto||{}){const i=$('c-'+k);if(i&&i.value===''){i.placeholder='auto: '+nf(res.auto[k],0);i.title='aus euren Daten abgeleitet — Wert eintragen, um ihn zu überschreiben'}}}
@@ -676,7 +696,7 @@ def tool_page(spec: dict[str, Any], nav: Nav) -> bytes:
         "<button id=back class=back type=button hidden>← zurück zur Liste</button>"
         "<nav id=crumbs class=crumbs aria-label=Pfad hidden></nav>"
         "<section id=entity class='card entity' hidden></section><section id=graph class='card graphbox' hidden></section>"
-        "<div id=summary class='grid tiles'></div>"
+        "<div id=summary class='grid tiles'></div><section id=chart class=card hidden></section>"
         "<section class=card><div id=controls class=controls></div><div id=facets class=facets></div><div id=filters class=filters></div>"
         "<div class=scroll><table id=table><thead id=head></thead><tbody id=body></tbody></table></div>"
         "<p id=empty class=note hidden>Nichts gefunden — Vorgaben lockern oder Suche ändern.</p>"

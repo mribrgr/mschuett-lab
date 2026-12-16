@@ -153,6 +153,8 @@
           "bricklink-users"
           # Statistik von alibaba-dresden.de (Dashboard stats.alibaba-dresden.de bei KCS, PHP).
           "alibaba-statistik-users"
+          # Küche: Tandoor auf dem NAS (kitchen.mauritiusberger.de, nur im netbird-Mesh).
+          "kitchen-users"
         ];
         mschuett = [
           "openwebui-users"
@@ -173,6 +175,7 @@
         "tidy-users"
         "bricklink-users"
         "alibaba-statistik-users"
+        "kitchen-users"
       ];
 
       membersOf = group: lib.attrNames (lib.filterAttrs (_: groups: lib.elem group groups) personGroups);
@@ -309,6 +312,22 @@
           originLanding = "https://hermes.lab.mauritiusberger.de/";
           preferShortUsername = true;
           scopeMaps.web-mberger-users = [
+            "openid"
+            "profile"
+            "email"
+          ];
+        };
+
+        # Küche: Tandoor auf dem NAS (nix-config: homelab/modules/features/nas-kueche), nur im netbird-Mesh.
+        # Tandoor meldet sich selbst an (django-allauth, openid_connect, provider_id "kanidm"); öffentlicher
+        # PKCE-Client, allauth lässt das leere Secret weg. Tandoor verknüpft über preferred_username.
+        systems.oauth2.kitchen = {
+          displayName = "Küche";
+          public = true;
+          originUrl = "https://kitchen.mauritiusberger.de/accounts/oidc/kanidm/login/callback/";
+          originLanding = "https://kitchen.mauritiusberger.de/";
+          preferShortUsername = true;
+          scopeMaps.kitchen-users = [
             "openid"
             "profile"
             "email"

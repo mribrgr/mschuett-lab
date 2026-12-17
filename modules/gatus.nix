@@ -292,6 +292,12 @@
       tokenRouterFile = ../secrets/gatus-token-mschuett-router.age;
       tokenLabFile = ../secrets/gatus-token-lab.age;
 
+      # Agent-Lab läuft auf Spot: Verdrängungen (05.–10.12.: ~2×/Tag, 6–36 min) sind
+      # Normalbetrieb, ein paar Stunden Ausfall stören nicht (Mauritius 2026-12-10). Die
+      # Checks auf die Spot-URL pushen deshalb erst nach so vielen Minuten Ausfall am
+      # Stück; Verlauf und Status-Seite bleiben. Der Assistent sieht Gatus nur über ntfy.
+      spotRuheMin = 6 * 60;
+
       # ⚠️ `''${VAR}` ist Gatus' eigene Env-Substitution (beim Start aus envFrom),
       # KEINE nix-Interpolation — deshalb escaped.
       configYaml = ''
@@ -349,7 +355,7 @@
           # ── Agent-Lab (Azure Batch Spot, nix-config/lab/hosts/lab-spot) ──
           # /ping ist der unauthentifizierte Health-Pfad des oauth2-proxy vor Hermes: 200 heißt
           # Primär-Knoten, Cilium-Gateway und Zertifikat stehen. Eine Spot-Verdrängung kostet
-          # ~10 min (neuer Knoten + Restore) → Alarm nach 3 Fehlschlägen = ~6 min.
+          # ~10 min (neuer Knoten + Restore) → Alarm erst nach `spotRuheMin` am Stück.
           - name: hermes
             group: agent-lab
             url: https://hermes.mberger.lab.mauritiusberger.de/ping
@@ -359,7 +365,8 @@
               - "[CERTIFICATE_EXPIRATION] > 240h"
             alerts:
               - type: ntfy
-                description: "Agent-Lab (Spot) nicht erreichbar – Knoten verdrängt/neu gestartet oder Gateway kaputt"
+                failure-threshold: ${toString (spotRuheMin / 2)}
+                description: "Agent-Lab (Spot) seit ${toString (spotRuheMin / 60)} h nicht erreichbar – Knoten verdrängt/neu gestartet oder Gateway kaputt"
 
           # Kein eigener Listener, sondern ein Pfad an chat.steinaberfein.de.
           # Der Datei-Sidecar läuft im bricklink-mcp-Pod und /healthz liegt vor
@@ -538,6 +545,7 @@
           # ohne Login — der Check sagt also: VM an, Gateway und Zertifikat
           # gut, Login-Proxy lebt. Ob Hermes dahinter antwortet, sagt er NICHT;
           # dafür bräuchte es eine skip_auth_route in lab/modules/user-web.nix.
+          # Die URL liegt inzwischen auf demselben Spot-Knoten wie agent-lab/hermes.
           - name: hermes-dashboard
             group: lab
             url: https://hermes.mberger.lab.mauritiusberger.de/ping
@@ -547,7 +555,8 @@
               - "[CERTIFICATE_EXPIRATION] > 240h"
             alerts:
               - type: ntfy
-                description: "Azure-Lab: hermes.mberger.lab.mauritiusberger.de nicht erreichbar (VM, Gateway oder oauth2-proxy)"
+                failure-threshold: ${toString (spotRuheMin / 5)}
+                description: "Azure-Lab: hermes.mberger.lab.mauritiusberger.de seit ${toString (spotRuheMin / 60)} h nicht erreichbar (VM, Gateway oder oauth2-proxy)"
 
           # ── Im Cluster, ohne öffentlichen Weg ──────────────────────────────
           # Alles hier hat KEINE NetworkPolicy, der Check weicht also nichts

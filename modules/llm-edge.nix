@@ -3,7 +3,7 @@
   # Öffentlicher Eingang des LLM-Gateways (agentgateway auf dem NAS, nix-config/homelab/modules/
   # features/nas-llm-gateway). Der NAS ist von hier nicht erreichbar, er hält selbst einen
   # Reverse-Tunnel offen:
-  #   Internet → Gateway (Listener https-llm, nur /v1/) → Svc llm/relay (EndpointSlice = Host)
+  #   Internet → Gateway (Listener https-llm, nur net.llmGateway.paths) → Svc llm/relay (EndpointSlice = Host)
   #   → socat <publicIp>:relay → sshd 127.0.0.1:tunnel (ssh -R vom NAS) → NAS 127.0.0.1:api
   # Auth macht der NAS (Virtual Keys); ohne Key 401 – darauf prüft Gatus (modules/gatus.nix).
   # Port relay ist in der Host-Firewall NICHT offen (modules/k3s.nix), tunnel lauscht nur auf
@@ -39,6 +39,14 @@
           ''restrict,port-forwarding,permitlisten="127.0.0.1:${toString p.tunnel}",permitopen="127.0.0.1:1" ${keys.services.llm-tunnel}''
         ];
       };
+
+      # Halboffene Sitzung (NAS-Absturz, Stromausfall, Leitungswechsel) hielte 127.0.0.1:tunnel sonst bis
+      # zum TCP-Timeout (≥15 min) belegt, jeder neue `-R` scheiterte. So räumt sshd nach ~45 s ab.
+      services.openssh.extraConfig = lib.mkAfter ''
+        Match User llm-tunnel
+          ClientAliveInterval 15
+          ClientAliveCountMax 3
+      '';
 
       # Envoy erreicht keine Loopback-Adresse (EndpointSlices verbieten 127.0.0.0/8): socat hebt
       # den Tunnel auf die Host-Adresse. Steht der Tunnel nicht, endet die Verbindung sofort → 503.
@@ -171,17 +179,17 @@
               }
             ];
             hostnames = [ net.domains.llm ];
-            # Nur die OpenAI-kompatible API; alles andere (UI, Admin) beantwortet das Gateway mit 404.
+            # Nur die API-Pfade aus net.llmGateway.paths (exakt); alles andere beantwortet das Gateway
+            # mit 404. Das Gateway auf dem NAS prüft dieselbe Liste noch einmal (Relay ist im Cluster
+            # direkt erreichbar).
             rules = [
               {
-                matches = [
-                  {
-                    path = {
-                      type = "PathPrefix";
-                      value = "/v1/";
-                    };
-                  }
-                ];
+                matches = map (path: {
+                  path = {
+                    type = "Exact";
+                    value = path;
+                  };
+                }) net.llmGateway.paths;
                 backendRefs = [
                   {
                     name = "relay";

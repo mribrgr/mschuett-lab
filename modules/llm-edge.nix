@@ -42,6 +42,14 @@
 
       # Envoy erreicht keine Loopback-Adresse (EndpointSlices verbieten 127.0.0.0/8): socat hebt
       # den Tunnel auf die Host-Adresse. Steht der Tunnel nicht, endet die Verbindung sofort → 503.
+      # ⚠️ Keine Sandbox mit Mount-Namespace (DynamicUser, Protect*, Private*): bei ~3100 k3s-Mounts
+      # hing der Aufbau minutenlang im Kernel (get_dominating_id). Fester Nutzer, Rest ohne Mounts.
+      users.groups.llm-relay = { };
+      users.users.llm-relay = {
+        isSystemUser = true;
+        group = "llm-relay";
+        description = "socat-Relay des LLM-Gateways";
+      };
       systemd.services.llm-relay = {
         description = "LLM-Gateway: Host-Adresse → Reverse-Tunnel des NAS";
         after = [ "network-online.target" ];
@@ -53,20 +61,16 @@
             "TCP-LISTEN:${toString p.relay},bind=${hostIp},fork,reuseaddr"
             "TCP:127.0.0.1:${toString p.tunnel}"
           ];
-          DynamicUser = true;
+          User = "llm-relay";
+          Group = "llm-relay";
           Restart = "always";
           RestartSec = 5;
           NoNewPrivileges = true;
-          ProtectSystem = "strict";
-          ProtectHome = true;
-          PrivateTmp = true;
-          PrivateDevices = true;
-          ProtectKernelTunables = true;
-          ProtectKernelModules = true;
-          ProtectControlGroups = true;
+          CapabilityBoundingSet = "";
           RestrictSUIDSGID = true;
           LockPersonality = true;
           RestrictAddressFamilies = [ "AF_INET" ];
+          SystemCallArchitectures = "native";
         };
       };
 

@@ -38,6 +38,8 @@
         self.outputs.modules.nixos.bricklink-mcp
         # Tägliche BrickLink-Snapshots; teilt sich Keys und Kontingent mit bricklink-mcp.
         self.outputs.modules.nixos.bricklink-data
+        # Öffentlicher Eingang des LLM-Gateways (NAS); Listener in charts/root-app.
+        self.outputs.modules.nixos.llm-edge
         self.outputs.modules.nixos.mail-mcp
 
         self.outputs.modules.nixos.backup-store

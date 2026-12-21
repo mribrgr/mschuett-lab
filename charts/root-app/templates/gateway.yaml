@@ -182,6 +182,22 @@ spec:
         namespaces:
           from: All
 
+    # ── llm.mauritiusberger.de (LLM-Gateway, Namespace `llm`) ───────────────
+    # OpenAI-kompatible API von agentgateway auf dem NAS (Virtual Keys), per
+    # Reverse-Tunnel. HTTPRoute (nur /v1/) aus dem Flake (modules/llm-edge.nix).
+    # DNS: Wildcard *.mauritiusberger.de → 152.53.15.24.
+    - name: https-llm
+      protocol: HTTPS
+      port: 443
+      hostname: llm.mauritiusberger.de
+      tls:
+        mode: Terminate
+        certificateRefs:
+          - name: llm-mauritiusberger-de-tls
+      allowedRoutes:
+        namespaces:
+          from: All
+
     # ── Kurz-Adressen für Lukas' Dienste (2026-10-19) ─────────────────────────
     # jellyfin./seerr./netbird.mauritiusberger.de leiten nur weiter — die Dienste
     # selbst laufen bei Lukas (mercury, 5.45.99.133). Die Redirect-Routen liegen

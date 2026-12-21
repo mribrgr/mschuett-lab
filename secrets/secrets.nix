@@ -68,6 +68,9 @@ in
   # Händler-Sync (pkgs/bricklink-data/…/sellers.py): Token des Abrufers auf dem NAS für
   # /api/sellers/*. GLEICHER Klartext wie homelab/secrets/bricklink-seller-token.age.
   "bricklink-seller-token.age".publicKeys = all ++ [ netcup ];
+  # kanidm-OAuth2-Client "llm-admin" (Admin-UI des LLM-Gateways, oauth2-proxy auf dem NAS im
+  # netbird-Mesh). GLEICHER Klartext wie homelab/secrets/llm-admin-oidc-secret.age.
+  "llm-admin-oidc-secret.age".publicKeys = all ++ [ netcup ];
 
   # Qdrant-API-Key: zweite Schicht hinter der CiliumNetworkPolicy, damit ein
   # Fehlgriff in der Policy nicht sofort Zugriff auf alle Vektoren bedeutet.

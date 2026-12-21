@@ -155,6 +155,8 @@
           "alibaba-statistik-users"
           # Küche: Tandoor auf dem NAS (kitchen.mauritiusberger.de, nur im netbird-Mesh).
           "kitchen-users"
+          # Admin-UI des LLM-Gateways (NAS, llm-admin.mauritiusberger.de, nur im netbird-Mesh).
+          "llm-admins"
         ];
         mschuett = [
           "openwebui-users"
@@ -176,6 +178,7 @@
         "bricklink-users"
         "alibaba-statistik-users"
         "kitchen-users"
+        "llm-admins"
       ];
 
       membersOf = group: lib.attrNames (lib.filterAttrs (_: groups: lib.elem group groups) personGroups);
@@ -279,6 +282,23 @@
           preferShortUsername = true;
           basicSecretFile = "/secrets-bricklink/oidc-client-secret";
           scopeMaps.bricklink-users = [
+            "openid"
+            "profile"
+            "email"
+          ];
+        };
+
+        # Admin-UI des LLM-Gateways (agentgateway auf dem NAS, nix-config nas-llm-gateway): oauth2-proxy
+        # auf dem NAS, nur im netbird-Mesh. Vertraulicher Client; Secret aus agenix
+        # (llm-admin-oidc-secret.age, gleicher Klartext in homelab/secrets/), gerendert von
+        # modules/llm-edge.nix nach `chat`.
+        systems.oauth2.llm-admin = {
+          displayName = "LLM-Gateway";
+          originUrl = "https://llm-admin.mauritiusberger.de/oauth2/callback";
+          originLanding = "https://llm-admin.mauritiusberger.de/";
+          preferShortUsername = true;
+          basicSecretFile = "/secrets-llm-admin/oidc-client-secret";
+          scopeMaps.llm-admins = [
             "openid"
             "profile"
             "email"
@@ -539,6 +559,20 @@
                       };
                     }
                     {
+                      # Gerendert von modules/llm-edge.nix; optional wie tidy-oidc.
+                      name = "llm-admin-oidc-secret";
+                      secret = {
+                        secretName = "llm-admin-oidc";
+                        optional = true;
+                        items = [
+                          {
+                            key = "oidc-client-secret";
+                            path = "oidc-client-secret";
+                          }
+                        ];
+                      };
+                    }
+                    {
                       # Gerendert von modules/bricklink-data/cluster.nix; optional wie tidy-oidc.
                       name = "bricklink-oidc-secret";
                       secret = {
@@ -761,6 +795,11 @@
                         {
                           name = "bricklink-oidc-secret";
                           mountPath = "/secrets-bricklink";
+                          readOnly = true;
+                        }
+                        {
+                          name = "llm-admin-oidc-secret";
+                          mountPath = "/secrets-llm-admin";
                           readOnly = true;
                         }
                         {

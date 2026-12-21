@@ -198,6 +198,14 @@
             interval = "2m";
             conditions = [ "[STATUS] == 200" ];
           };
+          # LLM-Gateway: ohne Key MUSS 401 kommen – das belegt die ganze Kette bis zum NAS.
+          # 502/503 = Tunnel oder NAS weg.
+          "llm.mauritiusberger.de" = {
+            name = "llm-gateway";
+            path = "/v1/models";
+            interval = "2m";
+            conditions = [ "[STATUS] == 401" ];
+          };
           "n8n.mauritiusberger.de" = {
             path = "/healthz";
             conditions = [ "[STATUS] == 200" ];

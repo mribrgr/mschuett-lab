@@ -52,6 +52,9 @@
       # den Tunnel auf die Host-Adresse. Steht der Tunnel nicht, endet die Verbindung sofort → 503.
       # ⚠️ Keine Sandbox mit Mount-Namespace (DynamicUser, Protect*, Private*): bei ~3100 k3s-Mounts
       # hing der Aufbau minutenlang im Kernel (get_dominating_id). Fester Nutzer, Rest ohne Mounts.
+      # ⚠️ mss = MTU von cilium_host (1500) − 40: die Verbindung kommt über lo (MTU 65536), Antworten leitet das
+      # Masquerade aber auf cilium_host um. Ohne Grenze verwirft der Kernel sie als zu groß (EMSGSIZE), und der
+      # Socket lernt die MTU nie: alle ~10 min (Ablauf des Routen-Caches) hing eine Antwort > 1500 Byte für immer.
       users.groups.llm-relay = { };
       users.users.llm-relay = {
         isSystemUser = true;
@@ -66,7 +69,7 @@
         serviceConfig = {
           ExecStart = lib.escapeShellArgs [
             (lib.getExe pkgs.socat)
-            "TCP-LISTEN:${toString p.relay},bind=${hostIp},fork,reuseaddr"
+            "TCP-LISTEN:${toString p.relay},bind=${hostIp},fork,reuseaddr,mss=1460"
             "TCP:127.0.0.1:${toString p.tunnel}"
           ];
           User = "llm-relay";

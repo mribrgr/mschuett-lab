@@ -1572,6 +1572,30 @@ def test_sales_leftover() -> None:
     print("sales leftover: ok")
 
 
+def test_tool_cache() -> None:
+    """Ein neuer Datenstand ersetzt den alten: blieben alte Stände liegen, wüchse der Dienst je
+    Stand um ~330 MB bis zum OOM (2026-12-22)."""
+    tools._cache.clear()
+    calls: list[str] = []
+
+    def load(v: str):
+        return lambda: calls.append(v) or v
+
+    for v in ("a", "b", "c"):
+        assert tools._cached(["lager"], load(v), [v]) == v
+        assert tools._cached(["lager"], load(v), [v]) == v
+    assert calls == ["a", "b", "c"], calls
+    assert len(tools._cache) == 1, list(tools._cache)
+    # Andere Parameter leben daneben; Abgelaufenes verschwindet beim nächsten Rechnen.
+    tools._cached(["umsatz", 30], load("x"), ["c"])
+    assert len(tools._cache) == 2
+    for k, e in list(tools._cache.items()):
+        tools._cache[k] = (e[0] - tools.CACHE_TTL, *e[1:])
+    tools._cached(["umsatz", 90], load("y"), ["c"])
+    assert list(tools._cache) == ['["umsatz", 90]'], list(tools._cache)
+    tools._cache.clear()
+
+
 main = ctx_for()
 test_catalog(main)
 test_shops(main)
@@ -1584,6 +1608,7 @@ test_token_warning(main)
 test_priceguide_errors()
 test_priceguide_affiliate()
 test_quota_day()
+test_tool_cache()
 test_priceguide_multikey()
 test_priceguide_affiliate_cap()
 test_priceguide_body_limits()

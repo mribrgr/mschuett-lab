@@ -28,21 +28,26 @@ from .context import Context
 from .reports import IMG, NOT_CANCELLED, _market_conditions, connect
 
 CACHE_TTL = 600
-_cache: dict[str, tuple[float, Any]] = {}
+_cache: dict[str, tuple[float, str, Any]] = {}
 _lock = threading.Lock()
 
 
-def _cached(key: list[Any], fn: Callable[[], Any]) -> Any:
-    k = json.dumps(key, default=str)
+def _cached(key: list[Any], fn: Callable[[], Any], version: list[Any] | None = None) -> Any:
+    """Ein Eintrag je `key`; ein anderer Datenstand (`version`) ersetzt ihn. Vor dem Rechnen fliegt raus,
+    was nie mehr ausgeliefert wird — sonst hielte jeder Stand ~330 MB fest, bis zum OOM (2026-12-22)."""
+    k, v = json.dumps(key, default=str), json.dumps(version, default=str)
     with _lock:
         hit = _cache.get(k)
-        if hit and time.time() - hit[0] < CACHE_TTL:
-            return hit[1]
+        if hit and hit[1] == v and time.time() - hit[0] < CACHE_TTL:
+            return hit[2]
+        for old in [o for o, e in _cache.items() if o == k or time.time() - e[0] >= CACHE_TTL]:
+            del _cache[old]
+        hit = None  # hielte den alten Stand sonst während des Rechnens fest
     value = fn()
     with _lock:
         if len(_cache) > 64:
             _cache.clear()
-        _cache[k] = (time.time(), value)
+        _cache[k] = (time.time(), v, value)
     return value
 
 
@@ -196,7 +201,7 @@ def coverage(ctx: Context) -> dict[str, Any]:
             "fetched_to": oldest[1].isoformat() if oldest[1] else None,
         }
 
-    return _cached(["coverage", *_version(ctx)], compute)
+    return _cached(["coverage"], compute, _version(ctx))
 
 
 def _basis(ctx: Context, days: int) -> str:
@@ -225,7 +230,7 @@ def _types(ctx: Context) -> list[list[str]]:
         finally:
             con.close()
 
-    return [["", "alle Typen"]] + _cached(["types", ctx.settings.data_dir, ctx.lake.latest("catalog/item_types")], load)
+    return [["", "alle Typen"]] + _cached(["types"], load, [ctx.settings.data_dir, ctx.lake.latest("catalog/item_types")])
 
 
 def _days_control(ctx: Context, default: int | None = None) -> dict[str, Any]:
@@ -296,7 +301,7 @@ def _lager_load(ctx: Context) -> dict[str, Any]:
 
 def _lager(ctx: Context, p: dict[str, str]) -> dict[str, Any]:
     s = ctx.settings
-    data = _cached(["lager", *_version(ctx)], lambda: _lager_load(ctx))
+    data = _cached(["lager"], lambda: _lager_load(ctx), _version(ctx))
     view = p.get("view") or "runter"
     labels = {st.slug: st.label for st in s.bl.stores}
     fee = s.roi_sell_fee + s.roi_payment_fee
@@ -439,7 +444,7 @@ def _nachkaufen(ctx: Context, p: dict[str, str]) -> dict[str, Any]:
     s = ctx.settings
     days = _int(p.get("days"), s.market_days, 14, 365)
     store = p.get("store") or ""
-    rows = _cached(["nachkaufen", days, store, *_version(ctx)], lambda: _nachkaufen_load(ctx, days, store))
+    rows = _cached(["nachkaufen", days, store], lambda: _nachkaufen_load(ctx, days, store), _version(ctx))
     view = p.get("view") or "fehlt"
     auto: dict[str, Any] = {}
     if view == "knapp":
@@ -569,7 +574,7 @@ def _crossselling(ctx: Context, p: dict[str, str]) -> dict[str, Any]:
     store = p.get("store") or ""
     basis = "Beziehungsgraph aus dem Ledger (letzte {} Tage, täglich neu)".format(ctx.settings.relations_days)
     if (p.get("view") or "kaufen") == "beziehungen":
-        rows = _cached(["beziehungen", store, *_rel_version(ctx)], lambda: _beziehungen_load(ctx, store))
+        rows = _cached(["beziehungen", store], lambda: _beziehungen_load(ctx, store), _rel_version(ctx))
         for r in rows:
             r["partner"] = (f"{r['dst_no']}" + (f" · {html.unescape(r['dst_name'])}" if r.get("dst_name") else "")
                             + (f" ({r['dst_colorname']})" if r["dst_color"] else ""))
@@ -592,7 +597,7 @@ def _crossselling(ctx: Context, p: dict[str, str]) -> dict[str, Any]:
                     "führt zu seiner Teilseite — von dort weiter durch den Graphen.",
             "basis": basis, "filters": {"type": "item_type"},
         }
-    data = _cached(["crossselling", store, *_rel_version(ctx)], lambda: _crossselling_load(ctx, store))
+    data = _cached(["crossselling", store], lambda: _crossselling_load(ctx, store), _rel_version(ctx))
     return {
         "rows": data["rows"], "sort": "score",
         "columns": [_col("item", "Teil", "item", False), _col("typ", "Typ", "text"), _col("score", "Chance", "int"),
@@ -715,7 +720,7 @@ def _zerlegen(ctx: Context, p: dict[str, str]) -> dict[str, Any]:
             got = sets.fetch(ctx, [no], lambda: [StoreApi(s.bl, _Interactive(ctx), st) for st in s.bl.stores if st.usable],
                              date.today().isoformat())
             fetched_now = no if got.get("sets") else None
-    rows = _cached(["zerlegen", set_cond, part_cond, days, *_version(ctx)], lambda: _zerlegen_load(ctx, set_cond, part_cond, days))
+    rows = _cached(["zerlegen", set_cond, part_cond, days], lambda: _zerlegen_load(ctx, set_cond, part_cond, days), _version(ctx))
     if not q:
         rows = [r for r in rows if r["set_price"]]
     progress = ctx.state.get("sets:progress") or {}
@@ -805,7 +810,7 @@ def _umsatz_load(ctx: Context, days: int) -> dict[str, Any]:
 
 def _umsatz(ctx: Context, p: dict[str, str]) -> dict[str, Any]:
     days = _int(p.get("days"), 365, 30, 3650)
-    data = _cached(["umsatz", days, *_version(ctx)], lambda: _umsatz_load(ctx, days))
+    data = _cached(["umsatz", days], lambda: _umsatz_load(ctx, days), _version(ctx))
     labels = {st.slug: st.label for st in ctx.settings.bl.stores}
     store = p.get("store") or ""
     months = [{**m, "shop": labels.get(m["store"], m["store"])} for m in data["months"] if not store or m["store"] == store]
@@ -1269,14 +1274,14 @@ def _haendler(ctx: Context, p: dict[str, str]) -> dict[str, Any]:
         return _haendler_order(ctx, idx, country, p["order"])
     since_t = haendler.since_us(days)
     first, _last, windows = haendler.span(idx, country, since_t) if idx else (None, None, 0)
-    st = _cached(["sellers-status", int(time.time() // 60)], lambda: sellers.status(ctx))  # 42 state.db-Lesungen: einmal je Minute
+    st = _cached(["sellers-status"], lambda: sellers.status(ctx), [int(time.time() // 60)])  # 42 state.db-Lesungen: einmal je Minute
     since = f"{haendler.dt(first):%d.%m. %H:%M}" if first else "–"
     home_s = (st.get("plan") or {}).get("home_s")
     every = (f"{round(home_s)} s" if home_s < 120 else f"{home_s / 60:.0f} min") if home_s else f"{s.sellers_interval_minutes} min"
     basis = (f"Händler-Sync seit {since} UTC, {_count(windows)} Fenster (eigenes Land etwa alle {every}, "
              f"übrige mindestens alle {s.sellers_rest_minutes} min) · "
              f"{_count(st['stores'])} Shops in {st['countries']} Ländern · "
-             + _cached(["basis", days, int(time.time() // 60)], lambda: _basis(ctx, days)) + _built(idx))
+             + _cached(["basis", days], lambda: _basis(ctx, days), [int(time.time() // 60)]) + _built(idx))
     note = "" if idx else BUILDING + " "
     if p.get("view") == "vollstaendigkeit":
         return _haendler_cover(ctx, idx, country, since_t, note, basis)

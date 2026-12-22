@@ -700,7 +700,7 @@ in
         serviceConfig = {
           Type = "oneshot";
           RemainAfterExit = true;
-          PrivateTmp = true;
+          RuntimeDirectory = "open-webui-secrets"; # statt PrivateTmp, siehe k3s.nix
           # Ohne Restart bliebe ein Fehlschlag (k3s-Kaltstart länger als die Warteschleife) endgültig.
           Restart = "on-failure";
           RestartSec = 15;
@@ -720,7 +720,7 @@ in
             exit 1
           fi
 
-          tmp=$(mktemp -d)
+          tmp=$(mktemp -d -p "$RUNTIME_DIRECTORY")
           trap 'rm -rf "$tmp"' EXIT
           # Index-gleich zu OPENAI_API_BASE_URLS: openrouter;collana;meridian.
           # Der dritte Wert ist bewusst ein Platzhalter — meridian authentifiziert über das

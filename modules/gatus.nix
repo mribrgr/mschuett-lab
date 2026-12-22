@@ -998,7 +998,7 @@
         serviceConfig = {
           Type = "oneshot";
           RemainAfterExit = true;
-          PrivateTmp = true;
+          RuntimeDirectory = "gatus-secrets"; # statt PrivateTmp, siehe k3s.nix
           Restart = "on-failure";
           RestartSec = 15;
         };
@@ -1021,7 +1021,7 @@
           [ -n "$ready" ] || { echo "Namespace ${ns} kam in 120s nicht" >&2; exit 1; }
           k3s kubectl get ns chat >/dev/null 2>&1 || { echo "Namespace chat fehlt" >&2; exit 1; }
 
-          tmp=$(mktemp -d)
+          tmp=$(mktemp -d -p "$RUNTIME_DIRECTORY")
           trap 'rm -rf "$tmp"' EXIT
           printf '%s' "$(cat ${config.age.secrets.gatus-oidc-secret.path})" > "$tmp/GATUS_OIDC_CLIENT_SECRET"
           printf '%s' "$(cat ${config.age.secrets.gatus-ntfy-topic.path})" > "$tmp/GATUS_NTFY_TOPIC"

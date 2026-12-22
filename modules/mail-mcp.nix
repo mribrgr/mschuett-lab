@@ -289,7 +289,7 @@ in
         serviceConfig = {
           Type = "oneshot";
           RemainAfterExit = true;
-          PrivateTmp = true;
+          RuntimeDirectory = "mail-mcp-secrets"; # statt PrivateTmp, siehe k3s.nix
           Restart = "on-failure";
           RestartSec = 15;
         };
@@ -305,7 +305,7 @@ in
             sleep 2
           done
           k3s kubectl get ns chat >/dev/null
-          tmp=$(mktemp -d)
+          tmp=$(mktemp -d -p "$RUNTIME_DIRECTORY")
           trap 'rm -rf "$tmp"' EXIT
         ''
         + lib.concatStrings (

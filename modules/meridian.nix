@@ -36,7 +36,7 @@
         serviceConfig = {
           Type = "oneshot";
           RemainAfterExit = true;
-          PrivateTmp = true;
+          RuntimeDirectory = "meridian-secrets"; # statt PrivateTmp, siehe k3s.nix
           Restart = "on-failure";
           RestartSec = 15;
         };
@@ -54,7 +54,7 @@
             exit 1
           fi
 
-          tmp=$(mktemp -d)
+          tmp=$(mktemp -d -p "$RUNTIME_DIRECTORY")
           trap 'rm -rf "$tmp"' EXIT
           printf '%s' "$(cat ${config.age.secrets.claude-code-oauth-token.path})" \
             > "$tmp/CLAUDE_CODE_OAUTH_TOKEN"

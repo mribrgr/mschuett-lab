@@ -17,7 +17,7 @@
 
       isServer = config.services.k3s.role == "server";
 
-      k3sMemoryMin = "1800M";
+      k3sMemoryMin = "2200M";
     in
     {
       services.k3s = {
@@ -73,6 +73,14 @@
             # Schnelles Failover pro Workload per Pod-tolerations, erst mit Worker-Nodes.
             "--kube-apiserver-arg=default-not-ready-toleration-seconds=3600"
             "--kube-apiserver-arg=default-unreachable-toleration-seconds=3600"
+
+            # Ein Server braucht keine Leader-Wahl; k3s schaltet sie bei sqlite selbst ab, bei etcd
+            # nicht. Hier machte sie aus jeder kurzen Überlast einen Absturz: alle 98 Abbrüche
+            # 11.–22.12.2026 endeten mit „leaderelection lost“.
+            # ⚠️ Vor einem zweiten SERVER-Node wieder einschalten (hier und CATTLE_ELECTION_* unten).
+            "--kube-controller-manager-arg=leader-elect=false"
+            "--kube-scheduler-arg=leader-elect=false"
+            "--kube-cloud-controller-manager-arg=leader-elect=false"
 
             # Nicht die k3s-Defaults: 10.42.0.0/16 kollidiert mit dem Azure-VNet von azure-k3s
             # (asymmetrisches Routing beim Merge). CIDR-Wechsel = Cluster-NEUAUFBAU.
@@ -131,6 +139,13 @@
       # k3s-containerd braucht nix im Service-PATH (nix-snapshotter).
       systemd.services.k3s.path = [ pkgs.nix ];
 
+      # k3s' eigene Controller kennen kein leader-elect=false, nur diese Fristen (wrangler,
+      # pkg/leader; Default 45 s/30 s).
+      systemd.services.k3s.environment = lib.mkIf isServer {
+        CATTLE_ELECTION_LEASE_DURATION = "180s";
+        CATTLE_ELECTION_RENEW_DEADLINE = "120s";
+      };
+
       # etcd teilt sich die Platte mit /nix: ohne Priorität treibt ein nix-Build die
       # fsync-Latenz hoch → k3s-Crash → Node NotReady.
       systemd.services.k3s.serviceConfig = {
@@ -140,13 +155,23 @@
         OOMScoreAdjust = -900;
         # Pods dürfen nicht swappen (kubelet NoSwap) → der Kernel lagerte unter Druck NUR k3s aus
         # (bis 1,8 GiB in zram): etcd-Reads bis 37 s, „leaderelection lost“, 96 Abstürze in 11 Tagen
-        # (2026-12-22). Bedarf: ~1,5 GiB Heap + Kernel, dazu Binary und etcd-mmap.
+        # (2026-12-22). Bedarf: bis ~1,7 GiB Heap + Kernel, dazu ~0,4 GiB Binary und etcd-mmap.
         MemorySwapMax = 0;
         MemoryMin = k3sMemoryMin;
       };
       # MemoryMin wirkt nur, wenn auch die Eltern-Slice es zusagt (Cilium mountet cgroup2 ohne
-      # memory_recursiveprot).
-      systemd.slices.system.sliceConfig.MemoryMin = k3sMemoryMin;
+      # memory_recursiveprot). Ebenso CPUWeight: k3s' 1000 zählt nur INNERHALB von system.slice, und
+      # die stand mit 100 gegen 227 der Pods → k3s wartete zu ~45 % komplett auf CPU.
+      systemd.slices.system.sliceConfig = {
+        MemoryMin = k3sMemoryMin;
+        CPUWeight = 1000;
+      };
+
+      # ⚠️ Host-Units ohne Mount-Namespace (PrivateTmp, Protect*, DynamicUser): der Aufbau über
+      # ~3100 nix-snapshotter-Mounts kostet je ~14 s CPU. Bei jedem k3s-Neustart taten das 12
+      # Secret-Oneshots gleichzeitig und drückten k3s in den nächsten Absturz. Temporäres stattdessen
+      # über RuntimeDirectory (tmpfs). logrotate: stündlich ~60 s CPU für zwei Monatsdateien.
+      systemd.services.logrotate.startAt = lib.mkForce "*-*-* 04:30:00";
 
       # Host-Firewall bleibt AN (anders als lab/hosts/azure-k3s). Ciliums Datapath bricht
       # nur am NixOS-rpfilter: `-m rpfilter --validmark` in mangle PREROUTING (vor INPUT,

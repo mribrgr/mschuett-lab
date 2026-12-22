@@ -156,7 +156,7 @@
         serviceConfig = {
           Type = "oneshot";
           RemainAfterExit = true;
-          PrivateTmp = true;
+          RuntimeDirectory = "searxng-secrets"; # statt PrivateTmp, siehe k3s.nix
           Restart = "on-failure";
           RestartSec = 15;
         };
@@ -170,7 +170,7 @@
           done
           [ -n "$ready" ] || { echo "Namespace chat kam in 120s nicht" >&2; exit 1; }
 
-          tmp=$(mktemp -d)
+          tmp=$(mktemp -d -p "$RUNTIME_DIRECTORY")
           trap 'rm -rf "$tmp"' EXIT
           printf '%s' "$(cat ${config.age.secrets.searxng-secret.path})" > "$tmp/SEARXNG_SECRET"
           out=$(k3s kubectl create secret generic searxng-secrets -n chat \

@@ -382,7 +382,7 @@
         serviceConfig = {
           Type = "oneshot";
           RemainAfterExit = true;
-          PrivateTmp = true;
+          RuntimeDirectory = "bricklink-mcp-secrets"; # statt PrivateTmp, siehe k3s.nix
           Restart = "on-failure";
           RestartSec = 15;
         };
@@ -400,7 +400,7 @@
                       exit 1
                     fi
 
-                    tmp=$(mktemp -d)
+                    tmp=$(mktemp -d -p "$RUNTIME_DIRECTORY")
                     trap 'rm -rf "$tmp"' EXIT
 
                     # Ein Verzeichnis, eine Datei pro Secret-Key — `--from-file=<dir>` nimmt jede

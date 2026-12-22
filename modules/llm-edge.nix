@@ -97,7 +97,7 @@
         serviceConfig = {
           Type = "oneshot";
           RemainAfterExit = true;
-          PrivateTmp = true;
+          RuntimeDirectory = "llm-admin-secrets"; # statt PrivateTmp, siehe k3s.nix
           Restart = "on-failure";
           RestartSec = 15;
         };
@@ -108,7 +108,7 @@
             k3s kubectl get ns chat >/dev/null 2>&1 && break
             sleep 2
           done
-          tmp=$(mktemp -d)
+          tmp=$(mktemp -d -p "$RUNTIME_DIRECTORY")
           trap 'rm -rf "$tmp"' EXIT
           printf '%s' "$(cat ${config.age.secrets.llm-admin-oidc-secret.path})" > "$tmp/oidc-client-secret"
           out=$(k3s kubectl -n chat create secret generic llm-admin-oidc \

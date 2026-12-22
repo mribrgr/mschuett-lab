@@ -361,7 +361,6 @@
         serviceConfig = {
           Type = "oneshot";
           RemainAfterExit = true;
-          PrivateTmp = true;
           # Ohne Restart bliebe ein Fehlschlag (k3s-Kaltstart länger als die Warteschleife) endgültig.
           Restart = "on-failure";
           RestartSec = 15;

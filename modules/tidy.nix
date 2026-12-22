@@ -168,7 +168,7 @@ in
         serviceConfig = {
           Type = "oneshot";
           RemainAfterExit = true;
-          PrivateTmp = true;
+          RuntimeDirectory = "tidy-secrets"; # statt PrivateTmp, siehe k3s.nix
           Restart = "on-failure";
           RestartSec = 15;
         };
@@ -180,7 +180,7 @@ in
             sleep 2
           done
           k3s kubectl get ns ${ns} >/dev/null 2>&1 || { echo "Namespace ${ns} fehlt" >&2; exit 1; }
-          tmp=$(mktemp -d)
+          tmp=$(mktemp -d -p "$RUNTIME_DIRECTORY")
           trap 'rm -rf "$tmp"' EXIT
           printf '%s' "$(cat ${config.age.secrets.tidy-oidc-secret.path})" > "$tmp/client-secret"
           cp "$tmp/client-secret" "$tmp/oidc-client-secret"

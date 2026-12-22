@@ -16,6 +16,8 @@
       nc = net.sites.netcup;
 
       isServer = config.services.k3s.role == "server";
+
+      k3sMemoryMin = "1800M";
     in
     {
       services.k3s = {
@@ -136,7 +138,15 @@
         CPUWeight = 1000;
         IODeviceLatencyTargetSec = "/ 20ms";
         OOMScoreAdjust = -900;
+        # Pods dürfen nicht swappen (kubelet NoSwap) → der Kernel lagerte unter Druck NUR k3s aus
+        # (bis 1,8 GiB in zram): etcd-Reads bis 37 s, „leaderelection lost“, 96 Abstürze in 11 Tagen
+        # (2026-12-22). Bedarf: ~1,5 GiB Heap + Kernel, dazu Binary und etcd-mmap.
+        MemorySwapMax = 0;
+        MemoryMin = k3sMemoryMin;
       };
+      # MemoryMin wirkt nur, wenn auch die Eltern-Slice es zusagt (Cilium mountet cgroup2 ohne
+      # memory_recursiveprot).
+      systemd.slices.system.sliceConfig.MemoryMin = k3sMemoryMin;
 
       # Host-Firewall bleibt AN (anders als lab/hosts/azure-k3s). Ciliums Datapath bricht
       # nur am NixOS-rpfilter: `-m rpfilter --validmark` in mangle PREROUTING (vor INPUT,

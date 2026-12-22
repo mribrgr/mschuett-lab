@@ -25,6 +25,7 @@ from bricklink_mcp import web as bl_web  # noqa: E402
 
 from bricklink_data import haendler, jobs, priceguide, reports, server, shops, state as st, tools  # noqa: E402
 from bricklink_data.context import Context  # noqa: E402
+from bricklink_data.lake import Lake  # noqa: E402
 from bricklink_data.settings import Settings  # noqa: E402
 
 TODAY = date.today()
@@ -1596,6 +1597,44 @@ def test_tool_cache() -> None:
     tools._cache.clear()
 
 
+def test_lake_temp_dir() -> None:
+    """Verbindungen laufen nebeneinander (Index-Bau, Jobs, Seiten). Teilen sie sich das Auslagerungsverzeichnis, überschreiben
+    und löschen sie einander die gleichnamigen duckdb_temp_storage_*-Dateien: Lesefehler, falsche Daten, Segfault (2026-12-22)."""
+    lake = Lake(tempfile.mkdtemp(), "64MB")
+    spill = "CREATE TEMP TABLE x AS SELECT i, md5((i + {0})::VARCHAR) AS m FROM range(2000000) r(i)"
+    check = "SELECT count(*) FILTER (WHERE m = md5((i + {0})::VARCHAR)) FROM x"
+    a, b = lake.con(), lake.con()
+    a.execute(spill.format(0))
+    b.execute(spill.format(7))
+    assert b.execute(check.format(7)).fetchone()[0] == 2_000_000
+    b.close()  # räumt nur die eigenen Dateien weg
+    assert a.execute(check.format(0)).fetchone()[0] == 2_000_000
+    a.close()
+    assert os.listdir(os.path.join(lake.root, "tmp")) == []
+    shutil.rmtree(lake.root)
+    print("lake temp dir: ok")
+
+
+def test_haendler_lines_memory() -> None:
+    """Positionsdateien eines großen Landes unter knappem Limit: mit zwei Threads stapelten sich beim sortierten Schreiben
+    fertige Row-Groups (nicht auslagerbar) bis ans DuckDB-Limit — je nach Last mal OutOfMemory, mal nicht (2026-12-22)."""
+    lake = Lake(tempfile.mkdtemp(), "80MB")
+    con = lake.con()
+    con.execute("CREATE TEMP TABLE d AS SELECT 'US' AS country")
+    con.execute("""CREATE TEMP VIEW sales AS SELECT 'US' AS seller_country, 'DE' AS buyer_country, 'P' AS item_type,
+        (hash(i) % 40000)::VARCHAR AS item_no, (i % 90)::INTEGER AS color_id, 'N' AS cond, 1 AS quantity, (hash(i) % 997) / 100 AS unit_price,
+        make_timestamp(((hash(i + 1) % 2000000) * 1000000 + 1)::BIGINT) AS date_ordered FROM range(800000) r(i)""")
+    con.execute("CREATE TEMP VIEW items AS SELECT 'P' AS item_type, i::VARCHAR AS item_no, repeat(md5(i::VARCHAR), 3) AS name, 1 AS category_id FROM range(40000) r(i)")
+    out = os.path.join(lake.root, "lines")
+    assert haendler._lines(con, {"sales": D2, "items": D2}, 0, out) == 800_000
+    # Nach Zeit sortiert, sonst läse die Bestellseite statt einer Row-Group die ganze Datei.
+    assert con.execute(f"SELECT count(*) FROM (SELECT t < lag(t) OVER (ORDER BY file_row_number) AS back FROM "
+                       f"read_parquet('{out}/US.parquet', file_row_number=true)) WHERE back").fetchone()[0] == 0
+    con.close()
+    shutil.rmtree(lake.root)
+    print("haendler lines memory: ok")
+
+
 main = ctx_for()
 test_catalog(main)
 test_shops(main)
@@ -1609,6 +1648,8 @@ test_priceguide_errors()
 test_priceguide_affiliate()
 test_quota_day()
 test_tool_cache()
+test_lake_temp_dir()
+test_haendler_lines_memory()
 test_priceguide_multikey()
 test_priceguide_affiliate_cap()
 test_priceguide_body_limits()

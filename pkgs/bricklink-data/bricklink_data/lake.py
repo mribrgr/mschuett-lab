@@ -41,10 +41,14 @@ class Lake:
             shutil.rmtree(path) if os.path.isdir(path) else os.remove(path)
 
     def con(self) -> duckdb.DuckDBPyConnection:
+        """Eigenes Auslagerungsverzeichnis je Verbindung: DuckDB nennt die Dateien immer gleich
+        (duckdb_temp_storage_*), nebeneinander laufende Instanzen (Index-Bau, Jobs, Seiten) überschrieben und
+        löschten sie einander sonst — Lesefehler, falsche Werte, Segfault (2026-12-22). DuckDB legt das
+        Verzeichnis erst beim ersten Auslagern an und löscht es mit der Verbindung."""
         con = duckdb.connect(":memory:")
         con.execute(f"SET memory_limit='{self._memory}'")
         con.execute("SET threads=2")
-        con.execute(f"SET temp_directory='{_q(self._tmp)}'")
+        con.execute(f"SET temp_directory='{_q(os.path.join(self._tmp, f'duckdb-{uuid.uuid4().hex}'))}'")
         con.execute("SET preserve_insertion_order=false")
         return con
 

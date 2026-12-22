@@ -355,7 +355,12 @@ def _lines(con: Any, have: dict[str, str], start: int, out: str) -> int:
     joins = "LEFT JOIN nm ON nm.item_type = l.item_type AND nm.item_no = l.item_no " + \
             ("LEFT JOIN colors c ON c.color_id = l.color_id" if "colors" in have else "")
     total = 0
-    for (country,) in con.execute(f"SELECT DISTINCT country FROM read_parquet('{raw}')").fetchall():
+    countries = con.execute(f"SELECT DISTINCT country FROM read_parquet('{raw}')").fetchall()
+    # Ein Thread: mehrere stapeln beim sortierten Schreiben fertige Row-Groups, die DuckDB nicht auslagern kann,
+    # und füllen damit jedes Limit (OutOfMemory je nach Last). Einzeln reichen für denselben Stand 100 MB.
+    threads = con.execute("SELECT current_setting('threads')").fetchone()[0]
+    con.execute("SET threads=1")
+    for (country,) in countries:
         if not COUNTRY.fullmatch(country or ""):
             continue
         path = os.path.join(out, f"{country}.parquet")
@@ -364,6 +369,7 @@ def _lines(con: Any, have: dict[str, str], start: int, out: str) -> int:
             FROM read_parquet('{raw}') l {joins} WHERE l.country = ? ORDER BY l.t, l.buyer
         ) TO '{path}' (FORMAT parquet, COMPRESSION zstd, ROW_GROUP_SIZE 8192)""", [country])
         total += con.execute(f"SELECT count(*) FROM read_parquet('{path}')").fetchone()[0]
+    con.execute(f"SET threads={threads}")
     os.remove(raw)
     return total
 

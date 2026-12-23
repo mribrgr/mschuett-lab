@@ -1244,6 +1244,14 @@ def test_relations() -> None:
     assert gn["nodes"]["P|B|1"]["chance"] is not None and not gn["nodes"]["P|B|1"]["own"] and "P|nope|1" not in gn["adj"]
     assert 0 < gn["adj"]["P|A|1"][0][1] <= 1 and gn["nodes"]["P|A|1"]["img"].endswith("/PT/1/A.t1.png"), gn
     assert graph.search(ctx, "b", "")[0]["no"] == "B" and graph.start(ctx, "")[0]["no"] == "B"
+    # Nie neben einem Datenjob bauen, auch nicht beim ersten Aufbau (OOM-Schleife 2026-12-23): solange antwortet der alte Stand.
+    with jobs._Lock(ctx):
+        cur = graph._index
+        ctx.state.set("relations:version", "neu")
+        assert graph.get(ctx) is cur and not graph._building.is_set()
+        graph._index = None
+        assert graph.get(ctx) is None and graph.nodes(ctx, ["P|A|1"], "")["building"] and not graph._building.is_set()
+    assert graph.get(ctx).version[1] == "neu"
     assert server.App(ctx).handle("/map", {})[0] == 200 and "MAP_JS" not in server.App(ctx).handle("/map", {})[2].decode()
     assert json.loads(server.App(ctx).handle("/api/graph/nodes", {"keys": "P|B|1"})[2])["adj"]["P|B|1"]
     emb = server.App(ctx).handle("/map", {"embed": "1", "type": "P", "no": "B", "color": "1"})[2].decode()

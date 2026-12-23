@@ -490,6 +490,13 @@ def _job_running(ctx: Context) -> bool:
         return True
 
 
+def busy(ctx: Context) -> bool:
+    """Läuft gerade etwas Speicherhungriges (Datenjob oder Index-Bau), neben dem nichts Großes starten soll?"""
+    with _lock:
+        th = _building.get(ctx.settings.data_dir)
+    return (th is not None and th.is_alive()) or _job_running(ctx)
+
+
 def current(ctx: Context, wait: float = 20.0) -> Index | None:
     """Aktiver Index. Ist er veraltet, baut ein Hintergrund-Thread neu und der alte antwortet so lange;
     nur ohne jeden Index wird (bis `wait` Sekunden) gewartet."""

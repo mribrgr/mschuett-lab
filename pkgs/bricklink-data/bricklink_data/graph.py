@@ -18,7 +18,7 @@ import time
 from array import array
 from typing import Any
 
-from . import relations
+from . import haendler, relations
 from .context import Context
 from .reports import connect
 
@@ -104,9 +104,11 @@ def _build(ctx: Context, version: tuple) -> Index:
             idx.color.append(color or "")
             idx.demand.append(baskets * 30.0 / days)
             idx.lower.append(f"{no} {_unescape(name or '')}".lower())
-        raw = con.execute("SELECT npmi * ln(1 + n) FROM e").fetchall()
-        ws = sorted(r[0] for r in raw)
-        cap = ws[int(0.99 * (len(ws) - 1))] if ws else 1.0
+        # 99. Perzentil in DuckDB: als Python-Liste kosteten 2,3 Mio. Kanten kurzzeitig ~300 MB.
+        total = con.execute("SELECT count(*) FROM e").fetchone()[0]
+        skip = total - 1 - int(0.99 * (total - 1))
+        top = con.execute(f"SELECT npmi * ln(1 + n) AS g FROM e ORDER BY g DESC LIMIT 1 OFFSET {max(0, skip)}").fetchone()
+        cap = top[0] if top else 1.0
         cur = con.execute("""SELECT a.id, b.id, e.npmi * ln(1 + e.n) AS g, e.n FROM e
                              JOIN nk a ON a.t = e.src_type AND a.no = e.src_no AND a.c = e.src_color
                              JOIN nk b ON b.t = e.dst_type AND b.no = e.dst_no AND b.c = e.dst_color
@@ -149,12 +151,17 @@ def _unescape(s: str) -> str:
 
 
 def get(ctx: Context, wait: float = 60.0) -> Index | None:
-    """Aktueller Index; bei neuem Stand Neubau im Hintergrund (der alte antwortet so lange)."""
+    """Aktueller Index; bei neuem Stand Neubau im Hintergrund (der alte antwortet so lange). Nie neben einem
+    Datenjob oder dem Händler-Index, auch nicht beim ersten Aufbau: der Bau kostet einige hundert MB. Nach einem OOM
+    lief er mit dem neu gestarteten Tageslauf in den nächsten, bis der ganze Node hing (2026-12-23)."""
     global _index
     version = _version(ctx)
     with _lock:
         cur = _index
         stale = cur is None or cur.version != version
+    if stale and haendler.busy(ctx):
+        return cur if cur is not None and cur.version[0] == version[0] else None
+    with _lock:
         start = stale and not _building.is_set()
         if start:
             _building.set()

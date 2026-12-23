@@ -206,10 +206,6 @@
             interval = "2m";
             conditions = [ "[STATUS] == 401" ];
           };
-          "n8n.mauritiusberger.de" = {
-            path = "/healthz";
-            conditions = [ "[STATUS] == 200" ];
-          };
           # ghostfolio steht absichtlich auf replicas 0: sichtbar rot, aber kein
           # ntfy. Wird es wieder hochgefahren, `alert = false` entfernen.
           "ghostfolio.mauritiusberger.de" = {
@@ -355,7 +351,7 @@
         # Neuladen zu panicen.
         skip-invalid-config-update: true
 
-        # Die Checks je HTTPS-Listener am Gateway (chat, idm, grocy, n8n, …)
+        # Die Checks je HTTPS-Listener am Gateway (chat, idm, grocy, …)
         # stehen NICHT hier, sondern kommen aus /config/discovered.yaml — siehe
         # Modulkopf und `discoveryConfig`. Hier nur, was die Discovery nicht
         # sehen kann.
@@ -578,19 +574,8 @@
               - "[STATUS] == 200"
             alerts:
               - type: ntfy
-                description: "ArgoCD-Server antwortet nicht — Deploys aus charts/root-app (grocy, n8n, paperless, Website) hängen"
+                description: "ArgoCD-Server antwortet nicht — Deploys (Website, grocy, Gateway) hängen, laufende Apps sind nicht betroffen"
 
-          - name: signal-api (n8n)
-            group: cluster
-            url: http://signal-api.default.svc:8080/v1/health
-            interval: 2m
-            conditions:
-              - "[STATUS] == 204"
-            alerts:
-              - type: ntfy
-                description: "signal-api antwortet nicht — n8n kann keine Signal-Nachrichten senden"
-
-          # n8n hängt NICHT daran (kein DB_TYPE gesetzt → SQLite).
           - name: postgres (paperless, ghostfolio)
             group: cluster
             url: tcp://postgres.default.svc:5432

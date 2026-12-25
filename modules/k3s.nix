@@ -187,14 +187,10 @@
           80
           443
           6443
-          # kubelet-API: heute über lo, nötig sobald weitere Nodes dazukommen (sonst
-          # scheitern logs/exec/metrics mit einem Timeout, der wie ein CNI-Problem aussieht).
-          10250
-          # cilium-health (node-to-node).
-          4240
         ];
-        # Cilium-VXLAN zwischen Nodes; ohne scheitert ein Node-Beitritt still.
-        allowedUDPPorts = [ 8472 ];
+        # ⚠️ NIE global öffnen: 8472/udp (Cilium-VXLAN), 10250 (kubelet), 4240 (cilium-health). Cilium übernimmt
+        # die Identität ungeprüft aus der VNI des Pakets; von außen käme so jeder in jeden Pod, an allen CNPs vorbei.
+        # Weitere Nodes: nur für deren Adressen freigeben, nicht global.
         # Cilium-Datapath-Interfaces vertrauen, sonst verwirft INPUT Pod-Traffic.
         trustedInterfaces = [
           "cilium_host"

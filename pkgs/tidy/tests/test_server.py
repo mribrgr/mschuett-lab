@@ -6,6 +6,7 @@ import io
 import json
 import os
 import shutil
+import socket
 import tarfile
 import tempfile
 import threading
@@ -93,6 +94,38 @@ class ServerCase(unittest.TestCase):
         body = gz(index_lines(collection, files if files is not None else self.files))
         return self.req(self.sync, "POST", f"/sync/v1/{collection}/index", body=body,
                         headers={"Content-Type": "application/x-ndjson", "Content-Encoding": "gzip"})
+
+
+class SmugglingTest(ServerCase):
+    """Ein ungelesener Body darf nie als nächste Anfrage gelten: oauth2-proxy lässt Icons ohne Login samt Body durch."""
+
+    def roh(self, daten: bytes) -> bytes:
+        with socket.create_connection(("127.0.0.1", self.ui.server_address[1]), timeout=5) as c:
+            c.sendall(daten)
+            c.shutdown(socket.SHUT_WR)
+            return b"".join(iter(lambda: c.recv(65536), b""))
+
+    def pruefe(self, kopf: bytes, vor: bytes = b"", nach: bytes = b""):
+        self.upload_index()
+        innen = b"GET /api/me HTTP/1.1\r\nHost: x\r\nX-Forwarded-Preferred-Username: anna\r\n\r\n"
+        body = vor + innen + nach
+        antwort = self.roh(kopf.replace(b"@L", str(len(body)).encode()) + b"\r\n\r\n" + body)
+        self.assertEqual(antwort.count(b"HTTP/1.1 "), 1, antwort[:600])
+        self.assertNotIn(b"HTTP/1.1 200", antwort)
+
+    def test_get_mit_body(self):
+        self.pruefe(b"GET /icon.svg HTTP/1.1\r\nHost: x\r\nContent-Length: @L")
+
+    def test_head_mit_body(self):
+        self.pruefe(b"HEAD /icon.svg HTTP/1.1\r\nHost: x\r\nContent-Length: @L")
+
+    def test_get_chunked(self):
+        n = len(b"GET /api/me HTTP/1.1\r\nHost: x\r\nX-Forwarded-Preferred-Username: anna\r\n\r\n")
+        self.pruefe(b"GET /icon.svg HTTP/1.1\r\nHost: x\r\nTransfer-Encoding: chunked", b"%x\r\n" % n, b"\r\n0\r\n\r\n")
+
+    def test_get_ohne_body_haelt_verbindung(self):
+        a = b"GET /healthz HTTP/1.1\r\nHost: x\r\nContent-Length: 0\r\n\r\n"
+        self.assertEqual(self.roh(a + a).count(b"HTTP/1.1 200"), 2)
 
 
 class SyncTest(ServerCase):

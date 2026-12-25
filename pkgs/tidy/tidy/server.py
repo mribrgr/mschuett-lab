@@ -325,9 +325,20 @@ class BaseHandler(BaseHTTPRequestHandler):
         q = parse_qs(urlsplit(self.path).query, keep_blank_values=True)
         return {k: v[0] for k, v in q.items()}
 
+    def _body_angekuendigt(self) -> bool:
+        h = self.headers
+        return bool(h.get_all("Transfer-Encoding")) or any(v.strip() != "0" for v in h.get_all("Content-Length") or ())
+
     def _run(self, fn):
         t0 = time.monotonic()
+        # ⚠️ Ein ungelesener Body gälte auf derselben Verbindung als nächste Anfrage, samt frei gewähltem Nutzer-Header:
+        # oauth2-proxy lässt die Icons ohne Login durch, mit Body. Darum GET/HEAD nur ohne Body, und nach allem mit
+        # Body ist die Verbindung zu Ende.
+        if self._body_angekuendigt():
+            self.close_connection = True
         try:
+            if self.command != "POST" and self._body_angekuendigt():
+                raise HttpError(400, "Body nicht erlaubt")
             fn()
         except HttpError as e:
             if self.command == "POST":

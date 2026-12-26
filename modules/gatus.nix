@@ -841,6 +841,31 @@
                 success-threshold: 1
                 description: "NAS-Pull der velero-Backups fehlgeschlagen oder seit 30+ h still"
 
+          # Finanz-Anbindungen auf dem NAS (homelab/modules/features/nas-finance/gatus.nix), zweimal täglich gegen
+          # 06:00 und 18:00 UTC, je ein Push pro Lauf: abruf = alle Anbindungen geholt, abgleich = Zielstand
+          # stimmt überein. 15h = ein Takt plus Streuung und Laufzeit. Der Lauf wiederholt sich erst
+          # nach 12 h und beschreibt einen Zustand → Schwelle 1 in beide Richtungen.
+          - name: abruf
+            group: finanzen
+            token: ''${GATUS_TOKEN_NAS}
+            heartbeat:
+              interval: 15h
+            alerts:
+              - type: ntfy
+                failure-threshold: 1
+                success-threshold: 1
+                description: "Finanz-Abruf: eine Anbindung scheitert oder seit 15+ h kein Lauf (NAS: journalctl -u finance-abruf)"
+          - name: abgleich
+            group: finanzen
+            token: ''${GATUS_TOKEN_NAS}
+            heartbeat:
+              interval: 15h
+            alerts:
+              - type: ntfy
+                failure-threshold: 1
+                success-threshold: 1
+                description: "Finanz-Abgleich: Buchungen nicht synchron oder seit 15+ h kein Lauf (NAS: journalctl -u finance-ff-import)"
+
           # Max' Router (GL-MT3000, nix-config/mschuett/hosts/mschuett-router).
           # Cron pusht alle 2 min; ein Push kommt nur an, wenn Router, LAN-Uplink
           # per Richtfunk UND der Internetanschluss der Freundin laufen. Stille

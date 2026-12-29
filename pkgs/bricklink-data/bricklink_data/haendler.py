@@ -35,7 +35,7 @@ from contextlib import closing
 from datetime import datetime, timedelta, timezone
 from typing import Any
 
-from . import sellers
+from . import sellers, worker
 from .context import Context
 from .reports import IMG, connect
 
@@ -477,7 +477,7 @@ def _activate(ctx: Context, name: str, version: list[Any]) -> None:
 def refresh(ctx: Context) -> Index | None:
     """Sofort neu bauen (blockierend), egal wie alt der Stand ist."""
     version = _version(ctx, fresh=True)
-    _activate(ctx, build(ctx, version), version)
+    _activate(ctx, worker.run(ctx, build, version), version)
     return _active(ctx)
 
 
@@ -490,11 +490,15 @@ def _job_running(ctx: Context) -> bool:
         return True
 
 
-def busy(ctx: Context) -> bool:
-    """Läuft gerade etwas Speicherhungriges (Datenjob oder Index-Bau), neben dem nichts Großes starten soll?"""
+def building(ctx: Context) -> bool:
     with _lock:
         th = _building.get(ctx.settings.data_dir)
-    return (th is not None and th.is_alive()) or _job_running(ctx)
+    return th is not None and th.is_alive()
+
+
+def busy(ctx: Context) -> bool:
+    """Läuft gerade etwas Speicherhungriges (Datenjob oder Index-Bau), neben dem nichts Großes starten soll?"""
+    return building(ctx) or _job_running(ctx)
 
 
 def current(ctx: Context, wait: float = 20.0) -> Index | None:
@@ -512,7 +516,7 @@ def current(ctx: Context, wait: float = 20.0) -> Index | None:
         if th is None or not th.is_alive():
             def run() -> None:
                 try:
-                    _activate(ctx, build(ctx, version), version)
+                    _activate(ctx, worker.run(ctx, build, version), version)
                 except Exception:  # noqa: BLE001 - der alte Stand antwortet weiter
                     log.exception("Händler-Index fehlgeschlagen")
             th = threading.Thread(target=run, name="haendler-index", daemon=True)

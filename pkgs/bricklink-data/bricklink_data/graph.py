@@ -150,6 +150,10 @@ def _unescape(s: str) -> str:
     return html.unescape(s)
 
 
+def building() -> bool:
+    return _building.is_set()
+
+
 def get(ctx: Context, wait: float = 60.0) -> Index | None:
     """Aktueller Index; bei neuem Stand Neubau im Hintergrund (der alte antwortet so lange). Nie neben einem
     Datenjob oder dem Händler-Index, auch nicht beim ersten Aufbau: der Bau kostet einige hundert MB. Nach einem OOM

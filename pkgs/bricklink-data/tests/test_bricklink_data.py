@@ -1643,6 +1643,61 @@ def test_haendler_lines_memory() -> None:
     print("haendler lines memory: ok")
 
 
+def test_worker() -> None:
+    """Schweres läuft in eigenem Prozess (danach ist der Speicher zurück) und nie nebeneinander: der Dienst hielt nach
+    Index-Bau und Tageslauf 0,7–1,1 GB fest und riss damit den Node in den OOM (2026-12-29)."""
+    import sys
+
+    from bricklink_data import worker
+
+    mod = tempfile.mkdtemp()
+    with open(os.path.join(mod, "worker_probe.py"), "w") as fh:
+        fh.write("import os\n\n\ndef where(ctx, a, *, b):\n    print('nicht ins Ergebnis')\n    os.write(1, b'DuckDB-Fortschritt am Python-stdout vorbei')\n"
+                 "    return os.getpid(), ctx.settings.data_dir, ctx.state.get('probe'), a + b\n\n\n"
+                 "def fail(ctx):\n    raise ValueError('kaputt')\n\n\ndef killed(ctx):\n    os.kill(os.getpid(), 9)\n")
+    sys.path.insert(0, mod)
+    import worker_probe
+
+    # Anderer Prozess, aber dieselben Einstellungen (nicht die der Umgebung) und derselbe Datenbestand.
+    ctx = ctx_for()
+    ctx.state.set("probe", 7)
+    os.environ["BRICKLINK_DATA_DIR"] = "/nirgendwo"
+    pid, *rest = worker.run(ctx, worker_probe.where, 1, b=2)
+    assert pid != os.getpid() and rest == [ctx.settings.data_dir, 7, 3], (pid, rest)
+    # Ein Fehler kommt mit Typ und Text zurück, ein getöteter Prozess als Fehler statt als Ergebnis.
+    for fn, typ, text in ((worker_probe.fail, ValueError, "kaputt"), (worker_probe.killed, RuntimeError, "-9")):
+        try:
+            worker.run(ctx, fn)
+        except typ as exc:
+            assert text in str(exc), exc
+        else:
+            raise AssertionError(f"{fn.__name__}: Fehler ging verloren")
+    # Index-Bau und die Jobs des Zeitplans gehen über den Worker.
+    seen: list[str] = []
+    orig = worker.run
+    worker.run = lambda c, fn, *a, **k: seen.append(f"{fn.__module__.split('.')[-1]}.{fn.__name__}") or fn(c, *a, **k)
+    try:
+        haendler.refresh(ctx)
+        jobs.run_daily(ctx, D2, isolate=True)
+        jobs.run_leftover(ctx, isolate=True)
+    finally:
+        worker.run = orig
+    assert seen == ["haendler.build", *(f"{n}.run" for n in jobs.JOBS), "sales.run"], seen
+    # Solange ein Index baut, ist nichts fällig — auch kein Versuch, der 3 h Wartezeit auslöst.
+    late = ctx_for(BRICKLINK_DATA_RUN_HOUR_UTC="0", BRICKLINK_DATA_SALES_LEFTOVER_HOUR_UTC=str(datetime.now(timezone.utc).hour))
+    sched = jobs.Scheduler(late)
+    assert sched.due()
+    stop = threading.Event()
+    th = threading.Thread(target=stop.wait, daemon=True)
+    th.start()
+    haendler._building[late.settings.data_dir] = th
+    assert not sched.due() and not sched.leftover_due()
+    stop.set()
+    th.join()
+    assert sched.due()
+    print("worker: ok")
+
+
 main = ctx_for()
 test_catalog(main)
 test_shops(main)
@@ -1674,4 +1729,5 @@ test_sellers()
 test_sales_leftover()
 test_api_fallback()
 test_probe()
+test_worker()
 print("ALLE TESTS OK")

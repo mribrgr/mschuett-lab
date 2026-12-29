@@ -13,9 +13,9 @@ import os
 import threading
 import time
 from datetime import datetime, timezone
-from typing import Any
+from typing import Any, Callable
 
-from . import catalog, discover, priceguide, relations, roi, sales, sellers, sets, shops
+from . import catalog, discover, graph, haendler, priceguide, relations, roi, sales, sellers, sets, shops, worker
 from .context import Context
 from .state import quota_day, today
 
@@ -73,11 +73,15 @@ class _Lock:
         self._fh.close()
 
 
-def _run(ctx: Context, name: str, day: str) -> dict[str, Any]:
+def _call(ctx: Context, isolate: bool, fn: Callable[..., Any], *args: Any, **kwargs: Any) -> Any:
+    return worker.run(ctx, fn, *args, **kwargs) if isolate else fn(ctx, *args, **kwargs)
+
+
+def _run(ctx: Context, name: str, day: str, isolate: bool = False) -> dict[str, Any]:
     run_id = ctx.state.run_start(name, day)
     started = time.time()
     try:
-        detail = JOBS[name].run(ctx, day)
+        detail = _call(ctx, isolate, JOBS[name].run, day)
         ok = True
     except Exception as exc:  # noqa: BLE001 - der Fehler gehört in den Lauf, nicht in den Prozess
         log.exception("Job %s fehlgeschlagen", name)
@@ -93,8 +97,9 @@ def run_job(ctx: Context, name: str, day: str | None = None) -> dict[str, Any]:
         return _run(ctx, name, day or today())
 
 
-def run_daily(ctx: Context, day: str | None = None, force: bool = False) -> dict[str, Any]:
-    """Alle Jobs, die heute noch keinen erfolgreichen Lauf haben, in fester Reihenfolge."""
+def run_daily(ctx: Context, day: str | None = None, force: bool = False, isolate: bool = False) -> dict[str, Any]:
+    """Alle Jobs, die heute noch keinen erfolgreichen Lauf haben, in fester Reihenfolge. `isolate`: je Job ein
+    eigener Prozess (worker.py) — im Dienst, damit er ihren Speicher nicht behält."""
     day = day or today()
     out: dict[str, Any] = {}
     track_tokens(ctx)
@@ -102,7 +107,7 @@ def run_daily(ctx: Context, day: str | None = None, force: bool = False) -> dict
         for name in JOBS:
             if not force and ctx.state.ok_on(name, day):
                 continue
-            out[name] = _run(ctx, name, day)
+            out[name] = _run(ctx, name, day, isolate)
         ctx.lake.prune_raw(ctx.settings.raw_keep_days)
         ctx.lake.prune("priceguide", ctx.settings.priceguide_keep_days)
         ctx.lake.prune("sales/lines", ctx.settings.sales_keep_days)
@@ -111,14 +116,14 @@ def run_daily(ctx: Context, day: str | None = None, force: bool = False) -> dict
     return out
 
 
-def run_leftover(ctx: Context) -> dict[str, Any]:
+def run_leftover(ctx: Context, isolate: bool = False) -> dict[str, Any]:
     """Einzelverkäufe mit dem Rest des BrickLink-Tags (inkl. ungenutzter MCP-Reserve). Eigener
     Lauf-Name, damit der Tageslauf um 07:00 seinen `sales`-Job trotzdem fährt."""
     with _Lock(ctx):
         qday = quota_day()
         run_id = ctx.state.run_start("sales-nachlauf", today())
         try:
-            detail = sales.run(ctx, today(), leftover=True)
+            detail = _call(ctx, isolate, sales.run, today(), leftover=True)
             ok = True
         except Exception as exc:  # noqa: BLE001
             log.exception("Nachlauf fehlgeschlagen")
@@ -323,9 +328,13 @@ class Scheduler(threading.Thread):
         self._ctx = ctx
         self._last_attempt = 0.0
 
+    def _index_building(self) -> bool:
+        """Kein Job neben einem Index-Bau (andersherum achten die Indizes selbst auf laufende Jobs)."""
+        return haendler.building(self._ctx) or graph.building()
+
     def due(self) -> bool:
         now = datetime.now(timezone.utc)
-        if now.hour < self._ctx.settings.run_hour_utc:
+        if now.hour < self._ctx.settings.run_hour_utc or self._index_building():
             return False
         if all(self._ctx.state.ok_on(name, today()) for name in JOBS):
             return False
@@ -342,7 +351,8 @@ class Scheduler(threading.Thread):
 
     def leftover_due(self) -> bool:
         hour = self._ctx.settings.sales_leftover_hour_utc
-        return 0 <= hour < 6 and datetime.now(timezone.utc).hour == hour and self._ctx.state.get("sales_leftover:day") != quota_day()
+        return (0 <= hour < 6 and datetime.now(timezone.utc).hour == hour and not self._index_building()
+                and self._ctx.state.get("sales_leftover:day") != quota_day())
 
     def run(self) -> None:
         while True:
@@ -353,7 +363,7 @@ class Scheduler(threading.Thread):
                 log.exception("Sicherungskopie von state.db fehlgeschlagen")
             try:
                 if self.leftover_due():
-                    log.info("Nachlauf: %s", run_leftover(self._ctx))
+                    log.info("Nachlauf: %s", run_leftover(self._ctx, isolate=True))
             except Busy:
                 pass
             except Exception:  # noqa: BLE001
@@ -361,7 +371,7 @@ class Scheduler(threading.Thread):
             try:
                 if self.due():
                     self._last_attempt = time.time()
-                    log.info("Tageslauf: %s", run_daily(self._ctx))
+                    log.info("Tageslauf: %s", run_daily(self._ctx, isolate=True))
             except Busy:
                 pass
             except Exception:  # noqa: BLE001 - der Zeitplan darf nie sterben

@@ -320,6 +320,11 @@ in
                             BRICKLINK_DATA_INTERACTIVE_RESERVE = toString bl.interactiveReserve;
                             BRICKLINK_AFFILIATE_DAILY_REQUESTS = toString bl.affiliateDailyRequests;
                             HOME = "/data";
+                            # glibc gibt Freigegebenes zurück statt es je Thread zu horten; gemessen 2026-12-29:
+                            # Beziehungs-Lauf 461 statt 647 MB Spitze, Händler-Index 167 statt 208 MB danach.
+                            MALLOC_ARENA_MAX = "2";
+                            MALLOC_MMAP_THRESHOLD_ = "131072";
+                            MALLOC_TRIM_THRESHOLD_ = "131072";
                           };
                       volumeMounts = [
                         {

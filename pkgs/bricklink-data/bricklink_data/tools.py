@@ -406,36 +406,49 @@ def _nachkaufen_spec(ctx: Context) -> dict[str, Any]:
     }
 
 
-def _nachkaufen_load(ctx: Context, days: int, store: str) -> list[dict[str, Any]]:
+def _nachkaufen_market(ctx: Context, days: int) -> list[dict[str, Any]]:
+    """Marktzeilen, für alle Shops dieselben: einmal im Speicher (96 MB), nicht je Shop."""
     con, have = connect(ctx)
     try:
         if "sales" not in have:
             return []
         _market(ctx, con, days)
         name, color, joins = _names(have, "m")
-        mine = f"AND store = '{store}'" if store else ""  # store ist gegen die Einstellungen geprüft (run)
-        own = ("SELECT item_type, item_no, color_id, coalesce(condition, 'N') AS cond, sum(qty) AS own_qty FROM inventory "
-               f"WHERE stockroom IS NULL AND qty > 0 {mine} GROUP BY ALL") if "inventory" in have else \
-            "SELECT NULL AS item_type, NULL AS item_no, NULL::INTEGER AS color_id, NULL AS cond, NULL::BIGINT AS own_qty WHERE false"
-        day = ctx.lake.latest("roi/lots")
-        # Rate je Shop und Ziel steht an jedem Lot des Ziels: erst je Shop eine, dann über die Shops summieren.
-        rate = (f"SELECT item_type, item_no, color_id, cond, sum(r) AS own_rate FROM (SELECT store, item_type, item_no, color_id, cond, "
-                f"max(rate_day) AS r FROM read_parquet('{ctx.lake.glob('roi/lots', day)}') WHERE true {mine} GROUP BY ALL) GROUP BY ALL"
-                if day else "SELECT NULL AS item_type, NULL AS item_no, NULL::INTEGER AS color_id, NULL AS cond, NULL::DOUBLE AS own_rate WHERE false")
         supply = ("CASE WHEN m.cond = 'N' THEN g.inv_new_lots ELSE g.inv_used_lots END" if "pg" in have else "NULL")
         pg = "LEFT JOIN pg g ON g.item_type = m.item_type AND g.item_no = m.item_no AND g.color_id = m.color_id" if "pg" in have else ""
         return _dicts(con.execute(
             f"""
-            WITH own AS ({own}), rate AS ({rate})
             SELECT m.item_type, m.item_no, m.color_id, m.cond, {name} AS name, {color} AS color, {IMG.format(t='m')} AS img,
                    m.sales, round(m.units_day * 30, 1) AS units_month, round(m.revenue_day * 30, 2) AS revenue_month,
-                   round(m.q[3], 4) AS price, m.trend, coalesce(own.own_qty, 0) AS own_qty,
-                   CASE WHEN rate.own_rate > 0 THEN round(own.own_qty / rate.own_rate) END AS days_left,
-                   {supply} AS supply_lots
-            FROM m LEFT JOIN own USING (item_type, item_no, color_id, cond) LEFT JOIN rate USING (item_type, item_no, color_id, cond)
-            {pg} {joins}
+                   round(m.q[3], 4) AS price, m.trend, {supply} AS supply_lots
+            FROM m {pg} {joins}
             """
         ))
+    finally:
+        con.close()
+
+
+def _nachkaufen_own(ctx: Context, store: str) -> dict[tuple[Any, ...], tuple[int, float | None]]:
+    """(Typ, Nr., Farbe, Zustand) → (Bestand, reicht noch Tage) des Shops, "" = alle zusammen."""
+    con, have = connect(ctx)
+    try:
+        if "inventory" not in have:
+            return {}
+        mine = f"AND store = '{store}'" if store else ""  # store ist gegen die Einstellungen geprüft (run)
+        day = ctx.lake.latest("roi/lots")
+        # Rate je Shop und Ziel steht an jedem Lot des Ziels: erst je Shop eine, dann über die Shops summieren.
+        rate = (f"SELECT item_type, item_no, color_id, cond, sum(r) AS own_rate FROM (SELECT store, item_type, item_no, color_id, cond, "
+                f"max(rate_day) AS r FROM read_parquet('{ctx.lake.glob('roi/lots', day)}') WHERE true {mine} GROUP BY ALL) GROUP BY ALL"
+                if day else "SELECT NULL::VARCHAR AS item_type, NULL::VARCHAR AS item_no, NULL::INTEGER AS color_id, NULL::VARCHAR AS cond, "
+                "NULL::DOUBLE AS own_rate WHERE false")
+        return {(t, no, c, cond): (qty, left) for t, no, c, cond, qty, left in con.execute(
+            f"""
+            WITH own AS (SELECT item_type, item_no, color_id, coalesce(condition, 'N') AS cond, sum(qty) AS own_qty FROM inventory
+                         WHERE stockroom IS NULL AND qty > 0 {mine} GROUP BY ALL), rate AS ({rate})
+            SELECT item_type, item_no, color_id, cond, own_qty, CASE WHEN own_rate > 0 THEN round(own_qty / own_rate) END
+            FROM own LEFT JOIN rate USING (item_type, item_no, color_id, cond)
+            """
+        ).fetchall()}
     finally:
         con.close()
 
@@ -444,19 +457,29 @@ def _nachkaufen(ctx: Context, p: dict[str, str]) -> dict[str, Any]:
     s = ctx.settings
     days = _int(p.get("days"), s.market_days, 14, 365)
     store = p.get("store") or ""
-    rows = _cached(["nachkaufen", days, store], lambda: _nachkaufen_load(ctx, days, store), _version(ctx))
+    rows = _cached(["nachkaufen", days], lambda: _nachkaufen_market(ctx, days), _version(ctx))
+    own = _cached(["nachkaufen-bestand", store], lambda: _nachkaufen_own(ctx, store), _version(ctx))
+
+    def pick(keep: Callable[[dict[str, Any], int, float | None], bool]) -> list[dict[str, Any]]:
+        out = []
+        for r in rows:
+            qty, left = own.get((r["item_type"], r["item_no"], r["color_id"], r["cond"]), (0, None))
+            if keep(r, qty, left):
+                out.append({**r, "own_qty": qty, "days_left": left})
+        return out
+
     view = p.get("view") or "fehlt"
     auto: dict[str, Any] = {}
     if view == "knapp":
         horizon = _int(p.get("reorder_days"), s.reorder_days)
-        out = [r for r in rows if r["own_qty"] > 0 and r["days_left"] is not None and r["days_left"] <= horizon]
+        out = pick(lambda _r, qty, left: qty > 0 and left is not None and left <= horizon)
         label = f"reicht kürzer als {horizon} Tage"
     elif view == "alle":
-        out = rows
+        out = pick(lambda _r, _qty, _left: True)
         label = "Teile mit Verkäufen im Zeitraum"
     else:
         need = int(_auto(p, "min_sales", quantile([r["sales"] for r in rows], 0.5), s.price_min_sales, auto))
-        out = [r for r in rows if r["own_qty"] == 0 and r["sales"] >= need]
+        out = pick(lambda r, qty, _left: qty == 0 and r["sales"] >= need)
         label = f"nicht im Lager, mind. {need} Verkäufe" + (" (Median des Marktes)" if "min_sales" in auto else "")
     columns = [_col("item", "Teil", "item", False), _col("revenue_month", f"Umsatz {s.shop_country} / Monat", "money"),
                _col("units_month", "Stück / Monat", "num"), _col("price", "Median-Preis", "money"), _col("sales", "Verkäufe", "int"),

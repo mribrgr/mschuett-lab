@@ -582,6 +582,12 @@ def test_sales() -> None:
     fehlt = tools.run(ctx, "nachkaufen", {"view": "fehlt", "days": "365", "min_sales": "3"})
     assert all(r["own_qty"] == 0 for r in fehlt["rows"]) and fehlt["total"] == with_sales - 1, fehlt["total"]
     assert fehlt["summary"][0]["value"] == fehlt["total"]
+    # Marktzeilen liegen einmal im Speicher, nicht je Shop (live 4 × 96 MB, 2026-12-29); der Bestand bleibt der des Shops.
+    tools._cache.clear()
+    per = {shop: tools.run(ctx, "nachkaufen", {"view": "alle", "days": "365", "limit": "100", "store": shop}) for shop in ("", "alpha", "beta")}
+    assert sum(len(v) for k, (_t, _v, v) in tools._cache.items() if "nachkaufen" in k and isinstance(v, list)) == with_sales
+    own = {shop: {r["own_qty"] for r in p["rows"] if (r["item_no"], r["color_id"], r["cond"]) == ("3001", 11, "N")} for shop, p in per.items()}
+    assert own == {"": {10}, "alpha": {10}, "beta": {0}}, own
     # Beziehungsgraph auf echten Job-Daten: läuft durch, Cross-Selling liefert eine Liste (Details: test_relations).
     rel = jobs.run_job(ctx, "relations", later)
     assert rel["ok"] and rel["edges"] >= 0, rel
